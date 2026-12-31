@@ -9,6 +9,11 @@ import {
   getLeaderboard,
   isFirebaseConfigured,
 } from './firebase.js';
+import {
+  getBrushedMetalMaps,
+  getTechFabricMaps,
+  getSlalomFlagTexture,
+} from './materials.js';
 
 export const COURSE_START_Z = 0;
 export const COURSE_FINISH_Z = -3000;
@@ -95,60 +100,114 @@ function buildGateArchway({ z, width, height, label, bannerColor, checkered = fa
   const rightY = getTerrainHeight(rightX, z);
   const topY = Math.max(leftY, rightY) + height;
 
-  const poleGeo = new THREE.CylinderGeometry(0.16, 0.2, 1, 10);
-  const redMat = new THREE.MeshStandardMaterial({ color: 0xe53935, roughness: 0.4 });
-  const blueMat = new THREE.MeshStandardMaterial({ color: 0x1e88e5, roughness: 0.4 });
-  disposables.geometries.push(poleGeo);
-  disposables.materials.push(redMat, blueMat);
+  const metalMaps = getBrushedMetalMaps();
+  const fabricMaps = getTechFabricMaps();
 
-  // Left (red) and right (blue) gate pillars embedded deeply into snow
-  const leftH = topY - (leftY - 1.2);
-  const leftPole = new THREE.Mesh(poleGeo, redMat);
-  leftPole.scale.set(1, leftH, 1);
-  leftPole.position.set(leftX, leftY - 1.2 + leftH * 0.5, z);
-  leftPole.castShadow = true;
-  gateGroup.add(leftPole);
+  const trussMat = new THREE.MeshStandardMaterial({
+    color: 0xcbd6e4,
+    normalMap: metalMaps.normalMap,
+    roughnessMap: metalMaps.roughnessMap,
+    roughness: 0.28,
+    metalness: 0.85,
+  });
+  const footMat = new THREE.MeshStandardMaterial({ color: 0x151e2b, roughness: 0.72, metalness: 0.2 });
+  const redPadMat = new THREE.MeshStandardMaterial({
+    color: 0xdc322f,
+    normalMap: fabricMaps.normalMap,
+    roughnessMap: fabricMaps.roughnessMap,
+    roughness: 0.52,
+  });
+  const bluePadMat = new THREE.MeshStandardMaterial({
+    color: 0x1877d2,
+    normalMap: fabricMaps.normalMap,
+    roughnessMap: fabricMaps.roughnessMap,
+    roughness: 0.52,
+  });
+  disposables.materials.push(trussMat, footMat, redPadMat, bluePadMat);
 
-  const rightH = topY - (rightY - 1.2);
-  const rightPole = new THREE.Mesh(poleGeo, blueMat);
-  rightPole.scale.set(1, rightH, 1);
-  rightPole.position.set(rightX, rightY - 1.2 + rightH * 0.5, z);
-  rightPole.castShadow = true;
-  gateGroup.add(rightPole);
+  const poleGeo = new THREE.CylinderGeometry(0.14, 0.16, 1, 12);
+  const padGeo = new THREE.CylinderGeometry(0.28, 0.30, 2.35, 12);
+  const footGeo = new THREE.CylinderGeometry(0.46, 0.54, 0.45, 12);
+  const finialGeo = new THREE.ConeGeometry(0.22, 0.65, 10);
+  disposables.geometries.push(poleGeo, padGeo, footGeo, finialGeo);
 
-  // Overhead alpine banner
+  // Left (red safety pad) and right (blue safety pad) grounded alpine steel columns
+  const pillars = [
+    { x: leftX, y: leftY, padMat: redPadMat },
+    { x: rightX, y: rightY, padMat: bluePadMat },
+  ];
+
+  for (const p of pillars) {
+    const colH = topY - (p.y - 1.2);
+    const pole = new THREE.Mesh(poleGeo, trussMat);
+    pole.scale.set(1, colH, 1);
+    pole.position.set(p.x, p.y - 1.2 + colH * 0.5, z);
+    pole.castShadow = true;
+    gateGroup.add(pole);
+
+    // Snow-grounded base footing + padded alpine crash bumper
+    const foot = new THREE.Mesh(footGeo, footMat);
+    foot.position.set(p.x, p.y + 0.08, z);
+    gateGroup.add(foot);
+
+    const pad = new THREE.Mesh(padGeo, p.padMat);
+    pad.position.set(p.x, p.y + 1.35, z);
+    pad.castShadow = true;
+    gateGroup.add(pad);
+
+    // Crown finial cap atop each gantry tower
+    const finial = new THREE.Mesh(finialGeo, p.padMat);
+    finial.position.set(p.x, topY + 0.32, z);
+    gateGroup.add(finial);
+  }
+
+  // Structural steel overhead gantry truss beams
+  const beamGeo = new THREE.CylinderGeometry(0.085, 0.085, width + 0.8, 10);
+  beamGeo.rotateZ(Math.PI * 0.5);
+  disposables.geometries.push(beamGeo);
+
+  const topBeam = new THREE.Mesh(beamGeo, trussMat);
+  topBeam.position.set(cx, topY + 0.12, z);
+  const botBeam = new THREE.Mesh(beamGeo, trussMat);
+  botBeam.position.set(cx, topY - 1.92, z);
+  gateGroup.add(topBeam, botBeam);
+
+  // Tensioned overhead alpine banner with technical fabric PBR shading
   const bannerTex = createBannerTexture(label, bannerColor, checkered);
-  const bannerGeo = new THREE.BoxGeometry(width + 0.6, 1.9, 0.16);
+  const bannerGeo = new THREE.BoxGeometry(width - 0.1, 1.92, 0.14);
   const bannerMat = new THREE.MeshStandardMaterial({
     map: bannerTex,
-    roughness: 0.45,
-    metalness: 0.05,
+    normalMap: fabricMaps.normalMap,
+    normalScale: new THREE.Vector2(0.35, 0.35),
+    roughnessMap: fabricMaps.roughnessMap,
+    roughness: 0.48,
+    metalness: 0.04,
   });
   disposables.textures.push(bannerTex);
   disposables.geometries.push(bannerGeo);
   disposables.materials.push(bannerMat);
 
   const banner = new THREE.Mesh(bannerGeo, bannerMat);
-  banner.position.set(cx, topY - 0.8, z);
+  banner.position.set(cx, topY - 0.90, z);
   banner.castShadow = true;
   gateGroup.add(banner);
 
-  // Painted snow line across the gate threshold
+  // Painted snow threshold line conforming to terrain contour
   const lineSegs = 16;
   const linePositions = new Float32Array((lineSegs + 1) * 2 * 3);
   const lineIndices = [];
   for (let i = 0; i <= lineSegs; i += 1) {
     const t = i / lineSegs;
     const lx = THREE.MathUtils.lerp(leftX, rightX, t);
-    const lyF = getTerrainHeight(lx, z + 0.35) + 0.08;
-    const lyB = getTerrainHeight(lx, z - 0.35) + 0.08;
+    const lyF = getTerrainHeight(lx, z + 0.38) + 0.08;
+    const lyB = getTerrainHeight(lx, z - 0.38) + 0.08;
     const base = i * 6;
     linePositions[base] = lx;
     linePositions[base + 1] = lyF;
-    linePositions[base + 2] = z + 0.35;
+    linePositions[base + 2] = z + 0.38;
     linePositions[base + 3] = lx;
     linePositions[base + 4] = lyB;
-    linePositions[base + 5] = z - 0.35;
+    linePositions[base + 5] = z - 0.38;
     if (i < lineSegs) {
       const a = i * 2;
       lineIndices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
@@ -161,7 +220,7 @@ function buildGateArchway({ z, width, height, label, bannerColor, checkered = fa
   const lineMat = new THREE.MeshBasicMaterial({
     color: bannerColor,
     transparent: true,
-    opacity: 0.8,
+    opacity: 0.78,
     side: THREE.DoubleSide,
     depthWrite: false,
   });
@@ -217,7 +276,7 @@ function buildCourseVisuals() {
     buildGateArchway({
       z: COURSE_FINISH_Z,
       width: 26,
-      height: 8.2,
+      height: 8.4,
       label: 'FINISH',
       bannerColor: '#e53935',
       checkered: true,
@@ -225,19 +284,17 @@ function buildCourseVisuals() {
     }),
   );
 
-  // Instanced Red & Blue Slalom Flag Pairs running down the winding 3000m course
+  // Instanced Multi-Part Grounded Red & Blue Alpine Slalom Gate Flags (double-pole FIS style)
   const slalomEntries = [];
   let gateIndex = 0;
 
   for (let z = -65; z >= COURSE_FINISH_Z + 65; z -= 72) {
-    // Skip right on top of checkpoint archways
     if (CHECKPOINT_ZS.some((cpZ) => Math.abs(z - cpZ) < 30)) {
       continue;
     }
 
     const isRed = gateIndex % 2 === 0;
     const centerX = getCourseCenterX(z);
-    // Gentle rhythmic slalom line oscillation inside the open ski corridor
     const swayOffset = (isRed ? -1 : 1) * 4.5;
     const gateHalfSpan = 7.6;
 
@@ -252,26 +309,55 @@ function buildCourseVisuals() {
   const redEntries = slalomEntries.filter((e) => e.isRed);
   const blueEntries = slalomEntries.filter((e) => !e.isRed);
 
-  const poleGeo = new THREE.CylinderGeometry(0.05, 0.055, 2.9, 8);
-  poleGeo.translate(0, 1.25, 0);
+  const fabricMaps = getTechFabricMaps();
 
-  // Rectangular alpine slalom banner panel mounted between twin flag arms
-  const flagGeo = new THREE.BoxGeometry(0.86, 0.62, 0.028);
-  flagGeo.translate(0.45, 2.28, 0);
+  // Grounded rubber snow-anchor base + inner/outer twin slalom poles + chevron fabric banner
+  const baseBootGeo = new THREE.CylinderGeometry(0.11, 0.14, 0.42, 8);
+  baseBootGeo.translate(0, 0.08, 0);
 
-  const redMat = new THREE.MeshStandardMaterial({ color: 0xe53935, roughness: 0.42 });
-  const blueMat = new THREE.MeshStandardMaterial({ color: 0x1e88e5, roughness: 0.42 });
-  disposables.geometries.push(poleGeo, flagGeo);
-  disposables.materials.push(redMat, blueMat);
+  const poleGeo = new THREE.CylinderGeometry(0.038, 0.042, 2.85, 8);
+  poleGeo.translate(0, 1.38, 0);
 
-  function addInstancedFlags(entries, material) {
+  const outerPoleGeo = new THREE.CylinderGeometry(0.034, 0.038, 2.75, 8);
+  outerPoleGeo.translate(0.92, 1.32, 0);
+
+  const flagGeo = new THREE.BoxGeometry(0.90, 0.64, 0.024);
+  flagGeo.translate(0.46, 2.24, 0);
+
+  const bootMat = new THREE.MeshStandardMaterial({ color: 0x161f2c, roughness: 0.78, metalness: 0.15 });
+  const redPoleMat = new THREE.MeshPhysicalMaterial({ color: 0xdc322f, roughness: 0.28, clearcoat: 0.6 });
+  const bluePoleMat = new THREE.MeshPhysicalMaterial({ color: 0x1877d2, roughness: 0.28, clearcoat: 0.6 });
+  const redFlagMat = new THREE.MeshStandardMaterial({
+    map: getSlalomFlagTexture(true),
+    normalMap: fabricMaps.normalMap,
+    roughnessMap: fabricMaps.roughnessMap,
+    roughness: 0.56,
+  });
+  const blueFlagMat = new THREE.MeshStandardMaterial({
+    map: getSlalomFlagTexture(false),
+    normalMap: fabricMaps.normalMap,
+    roughnessMap: fabricMaps.roughnessMap,
+    roughness: 0.56,
+  });
+
+  disposables.geometries.push(baseBootGeo, poleGeo, outerPoleGeo, flagGeo);
+  disposables.materials.push(bootMat, redPoleMat, bluePoleMat, redFlagMat, blueFlagMat);
+
+  function addInstancedFlags(entries, poleMaterial, flagMaterial) {
     const count = entries.length;
     if (count === 0) return;
-    const poleMesh = new THREE.InstancedMesh(poleGeo, material, count);
-    const flagMesh = new THREE.InstancedMesh(flagGeo, material, count);
+
+    const bootMesh = new THREE.InstancedMesh(baseBootGeo, bootMat, count);
+    const poleMesh = new THREE.InstancedMesh(poleGeo, poleMaterial, count);
+    const outerPoleMesh = new THREE.InstancedMesh(outerPoleGeo, poleMaterial, count);
+    const flagMesh = new THREE.InstancedMesh(flagGeo, flagMaterial, count);
+
     poleMesh.castShadow = true;
+    outerPoleMesh.castShadow = true;
     flagMesh.castShadow = true;
+    bootMesh.frustumCulled = false;
     poleMesh.frustumCulled = false;
+    outerPoleMesh.frustumCulled = false;
     flagMesh.frustumCulled = false;
 
     const dummy = new THREE.Object3D();
@@ -281,17 +367,22 @@ function buildCourseVisuals() {
       dummy.rotation.set(0, e.side > 0 ? 0 : Math.PI, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
+
+      bootMesh.setMatrixAt(i, dummy.matrix);
       poleMesh.setMatrixAt(i, dummy.matrix);
+      outerPoleMesh.setMatrixAt(i, dummy.matrix);
       flagMesh.setMatrixAt(i, dummy.matrix);
     }
 
+    bootMesh.instanceMatrix.needsUpdate = true;
     poleMesh.instanceMatrix.needsUpdate = true;
+    outerPoleMesh.instanceMatrix.needsUpdate = true;
     flagMesh.instanceMatrix.needsUpdate = true;
-    group.add(poleMesh, flagMesh);
+    group.add(bootMesh, poleMesh, outerPoleMesh, flagMesh);
   }
 
-  addInstancedFlags(redEntries, redMat);
-  addInstancedFlags(blueEntries, blueMat);
+  addInstancedFlags(redEntries, redPoleMat, redFlagMat);
+  addInstancedFlags(blueEntries, bluePoleMat, blueFlagMat);
 
   return {
     group,

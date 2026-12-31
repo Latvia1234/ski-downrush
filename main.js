@@ -50,13 +50,13 @@ function init() {
   }
 
   const {
-    renderer,
     scene,
-    camera,
     sunDirection,
     forest,
     skier,
     updateSunTarget,
+    updateAtmosphere,
+    renderFrame,
     resize,
     dispose: disposeScene,
   } = sceneContext;
@@ -139,9 +139,10 @@ function init() {
     const dailyState = dailyGame.update(delta, elapsedSec, telemetry);
 
     updateSunTarget(telemetry.focusPoint);
+    updateAtmosphere(elapsedSec);
     forest.update(elapsedSec);
 
-    renderer.render(scene, camera);
+    renderFrame();
 
     if (now - lastHudUpdate >= 45) {
       if (timeEl) timeEl.textContent = formatTimeMs(telemetry.runTime);

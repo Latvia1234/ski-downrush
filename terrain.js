@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getSnowPBRMaps, getRockPBRMaps } from './materials.js';
 
 // ============================================================================
 // Deterministic Daily Seed (YYYY-MM-DD UTC) & Seeded 2D Gradient Noise (fBM)
@@ -114,9 +115,6 @@ function gradNoise2D(x, y) {
   return lerp(lerp(gAA, gBA, u), lerp(gAB, gBB, u), v);
 }
 
-/**
- * Layered fractional Brownian motion (fBM) noise in approximately [-1, 1].
- */
 function fbm2D(x, z, octaves = 5, lacunarity = 2.05, gain = 0.5) {
   let sum = 0;
   let amp = 0.5;
@@ -133,9 +131,6 @@ function fbm2D(x, z, octaves = 5, lacunarity = 2.05, gain = 0.5) {
   return sum / norm;
 }
 
-/**
- * Ridged multifractal fBM in [0, 1] for dramatic alpine crests and granite peaks.
- */
 function ridgedFbm2D(x, z, octaves = 4) {
   let sum = 0;
   let amp = 0.5;
@@ -164,9 +159,6 @@ export function getDailySeed() {
   };
 }
 
-/**
- * Winding alpine ski valley centerline X coordinate for any downhill Z.
- */
 export function getCourseCenterX(z) {
   const { phaseA, phaseB, phaseC, freqA, freqB, freqC, ampA, ampB, ampC } = COURSE_PARAMS;
   return (
@@ -177,37 +169,40 @@ export function getCourseCenterX(z) {
 }
 
 /**
- * Exact procedural elevation at world coordinates (x, z).
- * Use this for grounding skiers, slalom gates, rocks, and alpine trees.
+ * Exact procedural elevation at world coordinates (x, z), including layered
+ * snow rollers, soft corridor-edge snow ridges/berms, and steep granite walls.
  */
 export function getTerrainHeight(x, z) {
   const nx = x + COURSE_PARAMS.noiseOffsetX;
   const nz = z + COURSE_PARAMS.noiseOffsetZ;
 
-  // Overall downhill descent along -Z with natural pitch undulations (steep chutes & flats)
+  // Overall downhill descent along -Z with natural pitch undulations
   const downhillDist = -z;
   const baseDescent =
     -downhillDist * 0.295 +
     Math.sin(downhillDist * 0.0085 + COURSE_PARAMS.phaseA) * 8.5 +
     Math.cos(downhillDist * 0.02 + COURSE_PARAMS.phaseB) * 3.2;
 
-  // Distance from the winding ski corridor centerline
   const centerX = getCourseCenterX(z);
   const dx = x - centerX;
   const absDx = Math.abs(dx);
 
-  // Open alpine bowl width gently breathes between 36m and 50m half-width
   const widthMod = fbm2D(0.37, nz * 0.0045, 2) * 7.0;
   const corridorHalfWidth = 42.0 + widthMod;
 
-  // 0 inside the wide open skiable bowl, rising gracefully into craggy mountain walls
   const shoulderMask = smoothstep(corridorHalfWidth * 0.72, corridorHalfWidth * 2.15, absDx);
   const peakMask = smoothstep(corridorHalfWidth * 1.45, corridorHalfWidth * 4.8, absDx);
 
-  // Flowing alpine snow rollers, powder bowls, and sculpted wind-drifts across the run
+  // Layered flowing alpine snow rollers, gullies, and wind-sculpted powder waves
   const macroRollers = fbm2D(nx * 0.011, nz * 0.011, 4) * 7.8;
-  const midWaves = fbm2D(nx * 0.032, nz * 0.032, 3) * 2.1;
-  const microSnow = fbm2D(nx * 0.085, nz * 0.085, 2) * 0.34;
+  const midWaves = fbm2D(nx * 0.032, nz * 0.032, 3) * 2.15;
+  const microDrifts = fbm2D(nx * 0.078, nz * 0.062, 3) * 0.42;
+
+  // Soft snow ridges / powder berms flanking both edges of the ski corridor (~20–24m)
+  const bermCenter = 22.0 + Math.sin(z * 0.012 + COURSE_PARAMS.phaseC) * 2.5;
+  const bermDist = (absDx - bermCenter) / 4.6;
+  const bermWave = 0.65 + 0.35 * fbm2D(nx * 0.035 + 4.1, nz * 0.025, 2);
+  const corridorSnowRidge = Math.exp(-bermDist * bermDist) * 1.55 * bermWave;
 
   // Gentle natural banked valley basin keeping the run skiable and sunlit
   const valleyBowl = Math.pow(Math.min(absDx / corridorHalfWidth, 1.8), 2.1) * 4.6;
@@ -227,17 +222,15 @@ export function getTerrainHeight(x, z) {
   return (
     baseDescent +
     valleyBowl +
+    corridorSnowRidge +
     macroRollers * (0.58 + shoulderMask * 0.85) +
     midWaves * (0.68 + shoulderMask * 1.25) +
-    microSnow +
+    microDrifts +
     ridgeLift +
     rockSpurs
   );
 }
 
-/**
- * Exact unit surface normal at world coordinates (x, z).
- */
 export function getTerrainNormal(x, z, target = new THREE.Vector3()) {
   const eps = 0.4;
   const hL = getTerrainHeight(x - eps, z);
@@ -245,27 +238,29 @@ export function getTerrainNormal(x, z, target = new THREE.Vector3()) {
   const hD = getTerrainHeight(x, z - eps);
   const hU = getTerrainHeight(x, z + eps);
 
-  // Cross product of tangent vectors (2*eps, hR-hL, 0) and (0, hU-hD, 2*eps)
   return target.set(hL - hR, 2 * eps, hD - hU).normalize();
 }
 
-/**
- * Local terrain slope angle in degrees (0° = flat, 90° = vertical cliff).
- */
 export function getTerrainSlopeDegrees(x, z) {
   const n = getTerrainNormal(x, z);
   return THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(n.y, -1, 1)));
 }
 
 // ============================================================================
-// Custom Realistic Alpine Snow & Granite Cliff Material (Vertex + Fragment)
+// Custom PBR Snow & Granite Cliff Material
+// (Procedural normal & roughness maps, >32° cliff blend, gully blue/violet
+//  ambient shadows, warm crest highlights, and sun-glint micro-sparkles)
 // ============================================================================
 
 function createAlpineSnowMaterial(sunDirection) {
+  const snowMaps = getSnowPBRMaps();
+  const rockMaps = getRockPBRMaps();
+
   const material = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     roughness: 0.44,
     metalness: 0.03,
+    envMapIntensity: 0.88,
   });
 
   material.onBeforeCompile = (shader) => {
@@ -273,36 +268,42 @@ function createAlpineSnowMaterial(sunDirection) {
     shader.uniforms.uCliffCosThreshold = {
       value: Math.cos(THREE.MathUtils.degToRad(32.0)),
     };
+    shader.uniforms.uSnowNormalMap = { value: snowMaps.normalMap };
+    shader.uniforms.uSnowRoughMap = { value: snowMaps.roughnessMap };
+    shader.uniforms.uRockNormalMap = { value: rockMaps.normalMap };
+    shader.uniforms.uRockRoughMap = { value: rockMaps.roughnessMap };
 
-    // Custom vertex shader hooks: pass world-space position & geometric world normal
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
+        attribute float aCurvature;
         varying vec3 vWorldPos;
-        varying vec3 vWorldNormal;`,
+        varying vec3 vWorldNormal;
+        varying float vCurvature;`,
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         vec4 alpineWorldPos = modelMatrix * vec4(transformed, 1.0);
         vWorldPos = alpineWorldPos.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`,
+        vWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
+        vCurvature = aCurvature;`,
       );
 
-    // Custom fragment shader hooks:
-    // - Procedural snow grain & wind-swept sastrugi relief
-    // - Slope-based blending (>32° cliffs -> dark stratified granite/slate rock)
-    // - Sun-glint specular micro-sparkles on sunlit snow
-    // - Cool glacial ambient blue tint in shadow areas & warm golden highlight tint
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
         uniform vec3 uSunDir;
         uniform float uCliffCosThreshold;
+        uniform sampler2D uSnowNormalMap;
+        uniform sampler2D uSnowRoughMap;
+        uniform sampler2D uRockNormalMap;
+        uniform sampler2D uRockRoughMap;
         varying vec3 vWorldPos;
         varying vec3 vWorldNormal;
+        varying float vCurvature;
 
         float hash21(vec2 p) {
           p = fract(p * vec2(123.34, 456.21));
@@ -344,91 +345,101 @@ function createAlpineSnowMaterial(sunDirection) {
         `#include <color_fragment>
         vec3 geoNormal = normalize(vWorldNormal);
 
-        // Multi-scale procedural rock & snow detail in world space
+        // World-space procedural PBR texture coordinates
+        vec2 snowUV = vWorldPos.xz * 0.068;
+        vec2 rockUV = vec2(vWorldPos.x * 0.055 + vWorldPos.z * 0.045, vWorldPos.y * 0.095);
+
+        float snowRoughSample = texture2D(uSnowRoughMap, snowUV).r;
+        float rockRoughSample = texture2D(uRockRoughMap, rockUV).r;
+        vec3 snowNormTex = texture2D(uSnowNormalMap, snowUV).xyz * 2.0 - 1.0;
+        vec3 rockNormTex = texture2D(uRockNormalMap, rockUV).xyz * 2.0 - 1.0;
+
         float rockMacro = fbmFrag(vWorldPos.xz * 0.065 + vec2(vWorldPos.y * 0.09, -vWorldPos.y * 0.05));
         float rockStrata = fbmFrag(vec2(vWorldPos.x * 0.12 + vWorldPos.z * 0.09, vWorldPos.y * 0.48));
         float rockCracks = valueNoise2D(vWorldPos.xz * 0.72 + vWorldPos.y * 0.92);
 
-        // Slope > 32 degrees blends from crisp snow into dark granite/slate rock
+        // Slope > 32 degrees transitions crisply from wind-packed snow to rough dark slate/granite
         float cliffEdge = uCliffCosThreshold + (rockMacro - 0.5) * 0.055;
-        float rockMask = smoothstep(cliffEdge + 0.045, cliffEdge - 0.055, geoNormal.y);
+        float rockMask = smoothstep(cliffEdge + 0.042, cliffEdge - 0.052, geoNormal.y);
 
-        // Crisp textured alpine snow with wind-swept sastrugi ripples & fine powder grain
+        // Gully concavity (< 0) vs convex ridge crest (> 0) for subtle alpine snow depth
+        float gullyMask = clamp(-vCurvature * 1.4, 0.0, 1.0);
+        float crestMask = clamp(vCurvature * 1.4, 0.0, 1.0);
+
+        // Crisp wind-packed snow albedo with subtle blue-violet trough depth & warm bright crests
         vec2 windCoord = vec2(vWorldPos.x * 0.28 + vWorldPos.z * 0.08, vWorldPos.z * 0.14 - vWorldPos.x * 0.05);
         float sastrugi = fbmFrag(windCoord);
-        float sastrugiDx = fbmFrag(windCoord + vec2(0.18, 0.0)) - sastrugi;
-        float sastrugiDz = fbmFrag(windCoord + vec2(0.0, 0.18)) - sastrugi;
-        float fineSnow = valueNoise2D(vWorldPos.xz * 2.6);
+        vec3 snowGully = vec3(0.75, 0.81, 0.94);
+        vec3 snowMid = vec3(0.88, 0.92, 0.98);
+        vec3 snowCrest = vec3(0.99, 0.98, 0.96);
 
-        vec3 snowLow = vec3(0.83, 0.89, 0.96);
-        vec3 snowHigh = vec3(0.97, 0.99, 1.00);
-        float snowShade = clamp(0.5 + (sastrugi - 0.5) * 0.48 + (fineSnow - 0.5) * 0.16, 0.0, 1.0);
-        vec3 snowAlbedo = mix(snowLow, snowHigh, snowShade);
+        vec3 snowAlbedo = mix(snowMid, snowGully, gullyMask * 0.55);
+        snowAlbedo = mix(snowAlbedo, snowCrest, clamp(crestMask * 0.55 + (sastrugi - 0.45) * 0.4, 0.0, 1.0));
 
-        // Dark alpine granite & slate rock with stratified bands and sharp fractures
-        vec3 slateDark = vec3(0.11, 0.14, 0.18);
-        vec3 graniteMid = vec3(0.22, 0.25, 0.30);
-        vec3 graniteLight = vec3(0.35, 0.38, 0.43);
-        vec3 rockAlbedo = mix(slateDark, graniteMid, smoothstep(0.20, 0.78, rockStrata));
-        rockAlbedo = mix(rockAlbedo, graniteLight, smoothstep(0.52, 0.90, rockMacro) * 0.62);
-        rockAlbedo *= 0.76 + 0.36 * rockCracks;
+        // Dark rough slate & granite rock on steep cliffs (>32 deg)
+        vec3 slateDeep = vec3(0.09, 0.11, 0.15);
+        vec3 graniteMid = vec3(0.19, 0.22, 0.27);
+        vec3 graniteEdge = vec3(0.32, 0.35, 0.41);
+        vec3 rockAlbedo = mix(slateDeep, graniteMid, smoothstep(0.20, 0.78, rockStrata));
+        rockAlbedo = mix(rockAlbedo, graniteEdge, smoothstep(0.50, 0.90, rockMacro) * 0.65);
+        rockAlbedo *= 0.74 + 0.36 * rockCracks;
 
-        // Subtle windblown frost clinging to upward-facing granite ledges
-        float frostDust = smoothstep(0.66, 0.84, geoNormal.y) * smoothstep(0.5, 0.84, rockStrata) * 0.28;
-        rockAlbedo = mix(rockAlbedo, snowLow, frostDust);
+        // Subtle windblown snow dusting caught on flatter cliff ledges
+        float ledgeDust = smoothstep(0.68, 0.84, geoNormal.y) * smoothstep(0.52, 0.85, rockStrata) * 0.26;
+        rockAlbedo = mix(rockAlbedo, snowMid, ledgeDust);
 
         diffuseColor.rgb = mix(snowAlbedo, rockAlbedo, rockMask);`,
       )
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
-        // Procedural snow wind-ripple and granite micro-relief normal perturbation
-        vec3 microBumpWorld = mix(
-          vec3(sastrugiDx * 1.1, 0.0, sastrugiDz * 1.1),
-          vec3((rockStrata - 0.5) * 0.65, (rockCracks - 0.5) * 0.45, (rockMacro - 0.5) * 0.65),
-          rockMask
-        );
-        vec3 perturbedViewNormal = normalize(normal + (viewMatrix * vec4(microBumpWorld, 0.0)).xyz * 0.28);
-        normal = perturbedViewNormal;`,
+        // World-space procedural snow sastrugi & fractured rock PBR normal perturbation
+        vec3 snowBumpWorld = vec3(snowNormTex.x, 0.0, snowNormTex.y) * 0.42;
+        vec3 rockBumpWorld = vec3(rockNormTex.x, rockNormTex.y * 0.55, rockNormTex.x * 0.45) * 0.75;
+        vec3 combinedBump = mix(snowBumpWorld, rockBumpWorld, rockMask);
+        normal = normalize(normal + (viewMatrix * vec4(combinedBump, 0.0)).xyz * 0.34);`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        float snowRough = mix(0.34, 0.52, sastrugi);
-        float rockRough = mix(0.84, 0.96, rockCracks);
+        float snowRough = mix(0.28, 0.54, snowRoughSample);
+        float rockRough = mix(0.84, 0.97, rockRoughSample);
         roughnessFactor = mix(snowRough, rockRough, rockMask);`,
       )
       .replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
-        // Cool glacial blue ambient tint in shadows, warm golden highlight tint in direct sun
-        vec3 snowShadowTint = mix(vec3(0.70, 0.85, 1.09), vec3(0.88, 0.93, 1.0), rockMask);
-        vec3 snowSunTint = mix(vec3(1.08, 1.02, 0.92), vec3(1.03, 0.99, 0.95), rockMask);
+        // Cool blue/violet ambient shadows in gullies; warm golden highlights on snow crests
+        vec3 gullyTint = mix(vec3(0.70, 0.82, 1.12), vec3(0.64, 0.71, 1.14), gullyMask);
+        vec3 snowShadowTint = mix(gullyTint, vec3(0.84, 0.89, 1.02), rockMask);
+        vec3 crestWarm = mix(vec3(1.08, 1.01, 0.90), vec3(1.14, 1.04, 0.87), crestMask);
+        vec3 snowSunTint = mix(crestWarm, vec3(1.03, 0.98, 0.92), rockMask);
+
         reflectedLight.indirectDiffuse *= snowShadowTint;
         reflectedLight.directDiffuse *= snowSunTint;
 
-        // View-dependent sun-glint specular micro-sparkles on sunlit snow crystals
+        // Crisp view-dependent sun-glint specular micro-sparkles on sunlit snow crystals
         vec3 worldViewDir = normalize(cameraPosition - vWorldPos);
         float camDist = length(cameraPosition - vWorldPos);
-        float sparkleFade = 1.0 - smoothstep(10.0, 140.0, camDist);
-        float sunFacing = smoothstep(0.05, 0.35, dot(geoNormal, uSunDir));
+        float sparkleFade = 1.0 - smoothstep(12.0, 145.0, camDist);
+        float sunFacing = smoothstep(0.05, 0.34, dot(geoNormal, uSunDir));
         float snowPresence = 1.0 - rockMask;
 
         if (sparkleFade > 0.001 && snowPresence > 0.05 && sunFacing > 0.01) {
           vec3 halfVec = normalize(uSunDir + worldViewDir);
 
-          vec2 cellA = floor(vWorldPos.xz * 6.5);
+          vec2 cellA = floor(vWorldPos.xz * 6.8);
           vec2 rndA = hash22(cellA);
           vec3 flakeNormA = normalize(geoNormal + vec3((rndA.x - 0.5) * 1.15, 0.22, (rndA.y - 0.5) * 1.15));
-          float glintA = pow(max(dot(flakeNormA, halfVec), 0.0), 120.0);
+          float glintA = pow(max(dot(flakeNormA, halfVec), 0.0), 130.0);
 
-          vec2 cellB = floor(vWorldPos.xz * 14.0 + vec2(37.2, 91.7));
+          vec2 cellB = floor(vWorldPos.xz * 15.0 + vec2(37.2, 91.7));
           vec2 rndB = hash22(cellB);
           vec3 flakeNormB = normalize(geoNormal + vec3((rndB.x - 0.5) * 1.25, 0.18, (rndB.y - 0.5) * 1.25));
-          float glintB = pow(max(dot(flakeNormB, halfVec), 0.0), 160.0);
+          float glintB = pow(max(dot(flakeNormB, halfVec), 0.0), 175.0);
 
-          float sparkle = (glintA * 2.1 + glintB * 1.6) * sparkleFade * sunFacing * snowPresence;
-          reflectedLight.directSpecular += vec3(1.0, 0.96, 0.87) * sparkle * 2.6;
+          float sparkle = (glintA * 2.25 + glintB * 1.75) * sparkleFade * sunFacing * snowPresence;
+          reflectedLight.directSpecular += vec3(1.12, 1.02, 0.88) * sparkle * 2.8;
         }`,
       );
   };
@@ -437,12 +448,9 @@ function createAlpineSnowMaterial(sunDirection) {
 }
 
 // ============================================================================
-// Terrain Mesh Generation
+// Terrain Mesh Generation (with Curvature Attribute for Gully & Crest Shading)
 // ============================================================================
 
-/**
- * Generates the massive winding downhill alpine mountain mesh for today's date.
- */
 export function createTerrain(sunDirection) {
   const segX = 168;
   const segZ = 720;
@@ -453,6 +461,7 @@ export function createTerrain(sunDirection) {
   const positions = new Float32Array(vertexCount * 3);
   const normals = new Float32Array(vertexCount * 3);
   const uvs = new Float32Array(vertexCount * 2);
+  const curvature = new Float32Array(vertexCount);
 
   const zStart = COURSE_PARAMS.startZ;
   const zEnd = COURSE_PARAMS.endZ;
@@ -462,6 +471,7 @@ export function createTerrain(sunDirection) {
 
   let pIdx = 0;
   let uvIdx = 0;
+  let vIdx = 0;
 
   for (let iz = 0; iz < rows; iz += 1) {
     const vzRatio = iz / segZ;
@@ -470,13 +480,22 @@ export function createTerrain(sunDirection) {
 
     for (let ix = 0; ix < cols; ix += 1) {
       const vxRatio = ix / segX;
-      // Slightly denser lateral spacing near the skiable corridor for crisp slope detail
       const signed = vxRatio * 2 - 1;
       const curvedOffset = Math.sign(signed) * Math.pow(Math.abs(signed), 1.18) * halfWidth;
       const x = centerX + curvedOffset;
       const y = getTerrainHeight(x, z);
 
       getTerrainNormal(x, z, normalTmp);
+
+      // Local concavity/crest curvature via 4-point neighborhood Laplacian
+      const sampleSpan = 3.2;
+      const avgNeighbors =
+        (getTerrainHeight(x - sampleSpan, z) +
+          getTerrainHeight(x + sampleSpan, z) +
+          getTerrainHeight(x, z - sampleSpan) +
+          getTerrainHeight(x, z + sampleSpan)) *
+        0.25;
+      curvature[vIdx] = THREE.MathUtils.clamp((y - avgNeighbors) * 0.42, -1, 1);
 
       positions[pIdx] = x;
       positions[pIdx + 1] = y;
@@ -491,6 +510,7 @@ export function createTerrain(sunDirection) {
 
       pIdx += 3;
       uvIdx += 2;
+      vIdx += 1;
     }
   }
 
@@ -505,7 +525,6 @@ export function createTerrain(sunDirection) {
       const c = (iz + 1) * cols + ix;
       const d = c + 1;
 
-      // Counter-clockwise winding facing upward (+Y)
       indices[iIdx] = a;
       indices[iIdx + 1] = b;
       indices[iIdx + 2] = c;
@@ -522,6 +541,7 @@ export function createTerrain(sunDirection) {
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geometry.setAttribute('aCurvature', new THREE.BufferAttribute(curvature, 1));
   geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   geometry.computeBoundingSphere();
 
@@ -544,7 +564,7 @@ export function createTerrain(sunDirection) {
 }
 
 // ============================================================================
-// Smooth Slope-Tracking Inspection Glide Camera
+// Smooth Slope-Tracking Inspection Glide Camera (Preserved Export)
 // ============================================================================
 
 const SPEED_PRESETS = [
@@ -558,17 +578,12 @@ const VIEW_PRESETS = [
   { label: 'Ridge', heightOffset: 28.0, lookAhead: 105, lookHeightOffset: -1.0 },
 ];
 
-/**
- * Smoothly glides the camera down today's winding mountain course so you can
- * inspect snow micro-sparkles, lighting, shadows, and steep granite cliff faces.
- */
 export function createSlopeCameraController(camera, domElement) {
   let zPos = COURSE_PARAMS.glideStartZ;
   let paused = false;
   let speedIdx = 0;
   let viewIdx = 0;
 
-  // Optional gentle drag-to-peek yaw offset (iPad & desktop friendly)
   let dragging = false;
   let lastPointerX = 0;
   let peekOffset = 0;
@@ -632,13 +647,11 @@ export function createSlopeCameraController(camera, domElement) {
       }
     }
 
-    // Gently spring peek offset back toward center when not actively dragging
     if (!dragging) {
       targetPeekOffset = THREE.MathUtils.lerp(targetPeekOffset, 0, Math.min(1, clampedDelta * 1.4));
     }
     peekOffset = THREE.MathUtils.lerp(peekOffset, targetPeekOffset, Math.min(1, clampedDelta * 6.0));
 
-    // Gentle inspection weave along the ski bowl to reveal shadows & snow glints
     const weave = Math.sin(zPos * 0.022) * 3.8;
     const targetX = getCourseCenterX(zPos) + weave;
     const groundY = getTerrainHeight(targetX, zPos);
@@ -653,7 +666,6 @@ export function createSlopeCameraController(camera, domElement) {
     currentPos.lerp(desiredPos, smooth);
     currentLook.lerp(desiredLook, smooth);
 
-    // Ensure camera never clips below snow surface on steep crests
     const minCamY = getTerrainHeight(currentPos.x, currentPos.z) + 2.4;
     if (currentPos.y < minCamY) {
       currentPos.y = minCamY;
@@ -662,7 +674,6 @@ export function createSlopeCameraController(camera, domElement) {
     camera.position.copy(currentPos);
     camera.lookAt(currentLook);
 
-    // Shadow frustum focus slightly ahead of the camera down the slope
     const focusZ = zPos - 55;
     const focusX = getCourseCenterX(focusZ);
     focusPoint.set(focusX, getTerrainHeight(focusX, focusZ), focusZ);

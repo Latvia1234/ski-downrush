@@ -5,6 +5,11 @@ import {
   getTerrainNormal,
   getTerrainSlopeDegrees,
 } from './terrain.js';
+import {
+  getBrushedMetalMaps,
+  getTechFabricMaps,
+  getSkiTopsheetTexture,
+} from './materials.js';
 
 const GRAVITY = 28.0;
 const START_Z = 0;
@@ -12,75 +17,128 @@ const FINISH_Z = -3000;
 const SUMMIT_ALTITUDE = 2450;
 
 // ============================================================================
-// 1. Procedural Articulated Skier Rig
-// (Skis, bindings, boots, shins, knees, thighs, pelvis, torso, helmet, goggles, poles)
+// 1. Detailed Procedural Articulated Skier Rig & Distinct PBR Materials
 // ============================================================================
 
-function createSkiAssembly(side, materials) {
+function createParabolicSkiGeometry() {
+  // Hourglass alpine carving sidecut shape in XY, extruded into a sleek deck
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.048, 0.86); // tail left
+  shape.lineTo(0.048, 0.86); // tail right
+  shape.quadraticCurveTo(0.056, 0.42, 0.042, 0.0); // right waist
+  shape.quadraticCurveTo(0.064, -0.58, 0.062, -0.84); // right shovel
+  shape.quadraticCurveTo(0.045, -1.03, 0.0, -1.07); // curved tip apex
+  shape.quadraticCurveTo(-0.045, -1.03, -0.062, -0.84); // left shovel
+  shape.quadraticCurveTo(-0.064, -0.58, -0.042, 0.0); // left waist
+  shape.quadraticCurveTo(-0.056, 0.42, -0.048, 0.86); // tail left
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.022,
+    bevelEnabled: true,
+    bevelThickness: 0.005,
+    bevelSize: 0.004,
+    bevelSegments: 2,
+    curveSegments: 10,
+  });
+
+  // Rotate flat onto XZ plane with tip along -Z
+  geo.rotateX(Math.PI * 0.5);
+
+  // Bend the front shovel tip gracefully upward and tail slightly upward
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i += 1) {
+    const z = pos.getZ(i);
+    let y = pos.getY(i);
+    if (z < -0.74) {
+      const t = (-0.74 - z) / 0.34;
+      y += t * t * 0.135;
+    } else if (z > 0.72) {
+      const t = (z - 0.72) / 0.16;
+      y += t * t * 0.038;
+    }
+    pos.setY(i, y + 0.022);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createSkiAssembly(side, materials, sharedSkiGeo) {
   const skiGroup = new THREE.Group();
   skiGroup.name = side < 0 ? 'SkiLeft' : 'SkiRight';
 
-  // Main shaped carving ski body (longitudinal along -Z forward)
-  const deckGeo = new THREE.BoxGeometry(0.115, 0.026, 1.72);
-  const deck = new THREE.Mesh(deckGeo, materials.skiTop);
-  deck.position.set(0, 0.015, -0.04);
-  deck.castShadow = true;
-  skiGroup.add(deck);
+  // Glossy painted parabolic carving ski body
+  const skiDeck = new THREE.Mesh(sharedSkiGeo, materials.skiTop);
+  skiDeck.castShadow = true;
+  skiGroup.add(skiDeck);
 
-  // Subtle metallic steel edge trim underneath
-  const edgeGeo = new THREE.BoxGeometry(0.122, 0.012, 1.66);
-  const edge = new THREE.Mesh(edgeGeo, materials.metal);
-  edge.position.set(0, 0.006, -0.04);
-  skiGroup.add(edge);
+  // Beveled metallic steel base & edges
+  const basePlate = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.009, 1.56), materials.metal);
+  basePlate.position.set(0, 0.006, -0.03);
+  skiGroup.add(basePlate);
 
-  // Racing accent stripe along topsheet
-  const stripeGeo = new THREE.BoxGeometry(0.044, 0.028, 1.32);
-  const stripe = new THREE.Mesh(stripeGeo, materials.accent);
-  stripe.position.set(0, 0.016, -0.06);
-  skiGroup.add(stripe);
+  // Multi-part metallic alpine racing binding (riser plate, toe jaws, heel tower, brake arms)
+  const riser = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.018, 0.52), materials.bindingDark);
+  riser.position.set(0, 0.030, -0.02);
+  skiGroup.add(riser);
 
-  // Upturned curved carving ski shovel tip (front is -Z)
-  const tipGeo = new THREE.BoxGeometry(0.118, 0.022, 0.30);
-  const tip = new THREE.Mesh(tipGeo, materials.skiTop);
-  tip.position.set(0, 0.068, -1.01);
-  tip.rotation.x = 0.36;
-  tip.castShadow = true;
-  skiGroup.add(tip);
+  const toeHousing = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.044, 0.13), materials.metal);
+  toeHousing.position.set(0, 0.052, -0.22);
+  toeHousing.castShadow = true;
+  skiGroup.add(toeHousing);
 
-  // Slightly upturned twin-tip tail (+Z)
-  const tailGeo = new THREE.BoxGeometry(0.106, 0.022, 0.16);
-  const tail = new THREE.Mesh(tailGeo, materials.skiTop);
-  tail.position.set(0, 0.032, 0.87);
-  tail.rotation.x = -0.18;
-  skiGroup.add(tail);
+  const toeWingL = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.032, 0.06), materials.bindingDark);
+  toeWingL.position.set(-0.044, 0.05, -0.18);
+  const toeWingR = toeWingL.clone();
+  toeWingR.position.x = 0.044;
+  skiGroup.add(toeWingL, toeWingR);
 
-  // Alpine ski binding: toe piece & heel release unit
-  const toeBind = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.044, 0.13), materials.binding);
-  toeBind.position.set(0, 0.044, -0.22);
-  toeBind.castShadow = true;
-  skiGroup.add(toeBind);
+  const heelTower = new THREE.Mesh(new THREE.BoxGeometry(0.076, 0.064, 0.15), materials.metal);
+  heelTower.position.set(0, 0.060, 0.21);
+  heelTower.rotation.x = -0.14;
+  heelTower.castShadow = true;
+  skiGroup.add(heelTower);
 
-  const heelBind = new THREE.Mesh(new THREE.BoxGeometry(0.084, 0.055, 0.16), materials.binding);
-  heelBind.position.set(0, 0.05, 0.19);
-  heelBind.castShadow = true;
-  skiGroup.add(heelBind);
+  const heelLever = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.016, 0.09), materials.accent);
+  heelLever.position.set(0, 0.082, 0.27);
+  heelLever.rotation.x = -0.45;
+  skiGroup.add(heelLever);
 
-  // Rigid alpine racing boot shell mounted in the binding
-  const bootSole = new THREE.Mesh(new THREE.BoxGeometry(0.112, 0.082, 0.33), materials.boot);
-  bootSole.position.set(0, 0.095, -0.01);
-  bootSole.castShadow = true;
+  // Sculpted multi-part alpine racing boot (sole, rigid shell, articulated cuff, power strap, buckles)
+  const bootSole = new THREE.Mesh(new THREE.BoxGeometry(0.106, 0.026, 0.34), materials.bindingDark);
+  bootSole.position.set(0, 0.052, -0.01);
   skiGroup.add(bootSole);
 
-  const bootCuff = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.058, 0.21, 10), materials.boot);
-  bootCuff.position.set(0, 0.21, 0.045);
-  bootCuff.rotation.x = -0.22; // Forward racing boot flex
+  const bootShell = new THREE.Mesh(new THREE.BoxGeometry(0.102, 0.078, 0.31), materials.boot);
+  bootShell.position.set(0, 0.102, -0.015);
+  bootShell.castShadow = true;
+  skiGroup.add(bootShell);
+
+  const bootToeBox = new THREE.Mesh(new THREE.SphereGeometry(0.052, 10, 8), materials.boot);
+  bootToeBox.scale.set(0.96, 0.72, 1.18);
+  bootToeBox.position.set(0, 0.096, -0.15);
+  skiGroup.add(bootToeBox);
+
+  const bootCuff = new THREE.Mesh(new THREE.CylinderGeometry(0.066, 0.055, 0.23, 12), materials.boot);
+  bootCuff.position.set(0, 0.215, 0.042);
+  bootCuff.rotation.x = -0.24;
   bootCuff.castShadow = true;
   skiGroup.add(bootCuff);
 
-  const buckleStrap = new THREE.Mesh(new THREE.BoxGeometry(0.132, 0.038, 0.132), materials.accent);
-  buckleStrap.position.set(0, 0.27, 0.032);
-  buckleStrap.rotation.x = -0.22;
-  skiGroup.add(buckleStrap);
+  const powerStrap = new THREE.Mesh(new THREE.CylinderGeometry(0.069, 0.067, 0.044, 12), materials.accent);
+  powerStrap.position.set(0, 0.295, 0.024);
+  powerStrap.rotation.x = -0.24;
+  skiGroup.add(powerStrap);
+
+  // Metallic micro-buckles on outer boot shell
+  for (const [by, bz] of [
+    [0.125, -0.05],
+    [0.20, 0.03],
+    [0.255, 0.025],
+  ]) {
+    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.114, 0.014, 0.032), materials.metal);
+    buckle.position.set(0, by, bz);
+    skiGroup.add(buckle);
+  }
 
   return skiGroup;
 }
@@ -88,51 +146,146 @@ function createSkiAssembly(side, materials) {
 function createPoleAssembly(materials) {
   const poleGroup = new THREE.Group();
 
-  // Ergonomic grip in glove
-  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.02, 0.14, 8), materials.binding);
+  // Contoured racing grip + wrist strap loop
+  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.017, 0.145, 10), materials.bindingDark);
   grip.position.set(0, -0.02, 0);
   poleGroup.add(grip);
 
-  // Carbon-alloy ski pole shaft extending downward/back
-  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.006, 1.18, 7), materials.metal);
-  shaft.position.set(0, -0.64, 0);
+  const pommel = new THREE.Mesh(new THREE.SphereGeometry(0.023, 8, 8), materials.accent);
+  pommel.position.set(0, 0.055, 0);
+  poleGroup.add(pommel);
+
+  // Aerodynamic subtly curved downhill racing pole shaft (brushed metallic)
+  const curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, -0.08, 0),
+    new THREE.Vector3(0, -0.45, 0.045),
+    new THREE.Vector3(0, -0.84, 0.03),
+    new THREE.Vector3(0, -1.20, 0),
+  ]);
+  const shaftGeo = new THREE.TubeGeometry(curve, 12, 0.0075, 7, false);
+  const shaft = new THREE.Mesh(shaftGeo, materials.metal);
   shaft.castShadow = true;
   poleGroup.add(shaft);
 
-  // Alpine snow basket near pole tip
-  const basket = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.058, 0.016, 10), materials.binding);
-  basket.position.set(0, -1.14, 0);
-  poleGroup.add(basket);
+  // Conical racing snow basket + carbide tip
+  const basketRing = new THREE.Mesh(new THREE.TorusGeometry(0.044, 0.007, 6, 12), materials.bindingDark);
+  basketRing.rotation.x = Math.PI * 0.5;
+  basketRing.position.set(0, -1.12, 0.005);
+  poleGroup.add(basketRing);
+
+  const basketHub = new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.026, 8), materials.bindingDark);
+  basketHub.position.set(0, -1.12, 0.005);
+  poleGroup.add(basketHub);
+
+  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.008, 0.055, 6), materials.metal);
+  tip.rotation.x = Math.PI;
+  tip.position.set(0, -1.22, 0);
+  poleGroup.add(tip);
 
   return poleGroup;
 }
 
 function buildSkierRig() {
+  const metalMaps = getBrushedMetalMaps();
+  const fabricMaps = getTechFabricMaps();
+  const skiTopTex = getSkiTopsheetTexture();
+
   const materials = {
-    jacket: new THREE.MeshStandardMaterial({ color: 0xe6492d, roughness: 0.48, metalness: 0.04 }),
-    jacketTrim: new THREE.MeshStandardMaterial({ color: 0xf4f8ff, roughness: 0.42, metalness: 0.05 }),
-    pants: new THREE.MeshStandardMaterial({ color: 0x1b2738, roughness: 0.68, metalness: 0.03 }),
-    boot: new THREE.MeshStandardMaterial({ color: 0x249be8, roughness: 0.34, metalness: 0.14 }),
-    binding: new THREE.MeshStandardMaterial({ color: 0x151a22, roughness: 0.42, metalness: 0.35 }),
-    skiTop: new THREE.MeshStandardMaterial({ color: 0x142234, roughness: 0.28, metalness: 0.22 }),
-    accent: new THREE.MeshStandardMaterial({ color: 0xffc13b, roughness: 0.32, metalness: 0.18 }),
-    helmet: new THREE.MeshStandardMaterial({ color: 0x131e2c, roughness: 0.32, metalness: 0.18 }),
-    goggles: new THREE.MeshStandardMaterial({
-      color: 0xffa828,
-      roughness: 0.1,
-      metalness: 0.85,
-      emissive: 0x3b1800,
-      emissiveIntensity: 0.25,
+    jacket: new THREE.MeshStandardMaterial({
+      color: 0xe6462b,
+      normalMap: fabricMaps.normalMap,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughnessMap: fabricMaps.roughnessMap,
+      roughness: 0.54,
+      metalness: 0.03,
     }),
-    glove: new THREE.MeshStandardMaterial({ color: 0x1c222b, roughness: 0.65, metalness: 0.05 }),
-    pack: new THREE.MeshStandardMaterial({ color: 0x223044, roughness: 0.6, metalness: 0.08 }),
-    metal: new THREE.MeshStandardMaterial({ color: 0xcfdbe8, roughness: 0.28, metalness: 0.82 }),
+    jacketTrim: new THREE.MeshStandardMaterial({
+      color: 0xf4f8ff,
+      normalMap: fabricMaps.normalMap,
+      normalScale: new THREE.Vector2(0.45, 0.45),
+      roughness: 0.46,
+      metalness: 0.04,
+    }),
+    pants: new THREE.MeshStandardMaterial({
+      color: 0x182334,
+      normalMap: fabricMaps.normalMap,
+      normalScale: new THREE.Vector2(0.65, 0.65),
+      roughnessMap: fabricMaps.roughnessMap,
+      roughness: 0.72,
+      metalness: 0.02,
+    }),
+    boot: new THREE.MeshPhysicalMaterial({
+      color: 0x1b96e6,
+      roughness: 0.24,
+      metalness: 0.08,
+      clearcoat: 0.65,
+      clearcoatRoughness: 0.2,
+    }),
+    bindingDark: new THREE.MeshStandardMaterial({
+      color: 0x141a23,
+      roughness: 0.42,
+      metalness: 0.35,
+    }),
+    skiTop: new THREE.MeshPhysicalMaterial({
+      map: skiTopTex,
+      roughness: 0.18,
+      metalness: 0.15,
+      clearcoat: 0.92,
+      clearcoatRoughness: 0.12,
+      envMapIntensity: 1.15,
+    }),
+    accent: new THREE.MeshPhysicalMaterial({
+      color: 0xffbf36,
+      roughness: 0.22,
+      metalness: 0.12,
+      clearcoat: 0.75,
+    }),
+    helmet: new THREE.MeshPhysicalMaterial({
+      color: 0x111b2a,
+      roughness: 0.16,
+      metalness: 0.12,
+      clearcoat: 0.96,
+      clearcoatRoughness: 0.1,
+      envMapIntensity: 1.25,
+    }),
+    goggles: new THREE.MeshPhysicalMaterial({
+      color: 0xffa626,
+      roughness: 0.06,
+      metalness: 0.92,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
+      emissive: 0x3b1700,
+      emissiveIntensity: 0.22,
+      envMapIntensity: 1.5,
+    }),
+    glove: new THREE.MeshStandardMaterial({
+      color: 0x192029,
+      normalMap: fabricMaps.normalMap,
+      roughness: 0.62,
+      metalness: 0.05,
+    }),
+    pack: new THREE.MeshStandardMaterial({
+      color: 0x1d2a3d,
+      normalMap: fabricMaps.normalMap,
+      roughness: 0.58,
+      metalness: 0.08,
+    }),
+    metal: new THREE.MeshStandardMaterial({
+      color: 0xd8e2ee,
+      normalMap: metalMaps.normalMap,
+      normalScale: new THREE.Vector2(0.5, 0.5),
+      roughnessMap: metalMaps.roughnessMap,
+      roughness: 0.24,
+      metalness: 0.88,
+      envMapIntensity: 1.2,
+    }),
   };
+
+  const sharedSkiGeo = createParabolicSkiGeometry();
 
   const root = new THREE.Group();
   root.name = 'ArticulatedSkier';
 
-  // Slope alignment pivot -> sideways carving lean pivot
   const slopePivot = new THREE.Group();
   root.add(slopePivot);
 
@@ -140,28 +293,33 @@ function buildSkierRig() {
   slopePivot.add(leanPivot);
 
   // Skis stay on the snow surface beneath the legs and roll onto their carving edges
-  const skiLeft = createSkiAssembly(-1, materials);
-  const skiRight = createSkiAssembly(1, materials);
+  const skiLeft = createSkiAssembly(-1, materials, sharedSkiGeo);
+  const skiRight = createSkiAssembly(1, materials, sharedSkiGeo);
   skiLeft.position.set(-0.20, 0, 0);
   skiRight.position.set(0.20, 0, 0);
   slopePivot.add(skiLeft, skiRight);
 
-  // Pelvis / hip assembly (dynamically moves up/down with knee bend, tuck & landing)
+  // Pelvis / hip assembly
   const pelvis = new THREE.Group();
   pelvis.position.set(0, 0.96, 0.06);
   leanPivot.add(pelvis);
 
-  const pelvisMesh = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.18, 0.22), materials.pants);
+  const pelvisMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.18, 6, 10), materials.pants);
+  pelvisMesh.rotation.z = Math.PI * 0.5;
   pelvisMesh.castShadow = true;
   pelvis.add(pelvisMesh);
 
-  // Build articulated Left & Right Legs (Hip -> Thigh -> Knee -> Shin)
+  const belt = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.05, 0.22), materials.bindingDark);
+  belt.position.set(0, 0.06, 0);
+  pelvis.add(belt);
+
+  // Articulated Left & Right Legs (Hip -> Tapered Thigh -> Knee Guard -> Shin)
   function buildLeg(side) {
     const hip = new THREE.Group();
-    hip.position.set(side * 0.16, -0.05, 0);
+    hip.position.set(side * 0.155, -0.05, 0);
     pelvis.add(hip);
 
-    const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.34, 6, 10), materials.pants);
+    const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.092, 0.072, 0.42, 12), materials.pants);
     thigh.position.set(0, -0.22, 0);
     thigh.castShadow = true;
     hip.add(thigh);
@@ -170,13 +328,19 @@ function buildSkierRig() {
     knee.position.set(0, -0.44, 0);
     hip.add(knee);
 
-    const kneePad = new THREE.Mesh(new THREE.SphereGeometry(0.084, 10, 8), materials.pants);
+    const kneePad = new THREE.Mesh(new THREE.SphereGeometry(0.078, 12, 10), materials.bindingDark);
+    kneePad.scale.set(0.95, 1.0, 1.08);
     knee.add(kneePad);
 
-    const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.34, 6, 10), materials.pants);
+    const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.074, 0.062, 0.40, 12), materials.pants);
     shin.position.set(0, -0.21, 0);
     shin.castShadow = true;
     knee.add(shin);
+
+    // Side racing stripe along outer leg
+    const legTrim = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.34, 0.036), materials.jacketTrim);
+    legTrim.position.set(side * 0.074, -0.20, 0);
+    hip.add(legTrim);
 
     return { hip, knee };
   }
@@ -184,67 +348,107 @@ function buildSkierRig() {
   const legL = buildLeg(-1);
   const legR = buildLeg(1);
 
-  // Leaning Torso Pivot
+  // Contoured Leaning Torso Pivot
   const torsoPivot = new THREE.Group();
   torsoPivot.position.set(0, 0.09, 0);
   pelvis.add(torsoPivot);
 
-  const chest = new THREE.Mesh(new THREE.CapsuleGeometry(0.185, 0.34, 8, 12), materials.jacket);
-  chest.scale.set(1.16, 1.0, 0.78);
-  chest.position.set(0, 0.30, 0);
+  const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.15, 0.22, 12), materials.jacket);
+  waist.scale.set(1.12, 1.0, 0.78);
+  waist.position.set(0, 0.14, 0);
+  waist.castShadow = true;
+  torsoPivot.add(waist);
+
+  const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.195, 0.165, 0.30, 14), materials.jacket);
+  chest.scale.set(1.18, 1.0, 0.80);
+  chest.position.set(0, 0.38, 0);
   chest.castShadow = true;
   torsoPivot.add(chest);
 
-  // Crisp alpine racing chest stripe & collar
-  const chestStripe = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.09, 0.295), materials.jacketTrim);
-  chestStripe.position.set(0, 0.37, -0.005);
-  torsoPivot.add(chestStripe);
+  // White racing chevron yoke & shoulder guards
+  const shoulderYoke = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.11, 0.28), materials.jacketTrim);
+  shoulderYoke.position.set(0, 0.48, -0.005);
+  shoulderYoke.castShadow = true;
+  torsoPivot.add(shoulderYoke);
 
-  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.115, 0.10, 10), materials.pants);
-  collar.position.set(0, 0.56, -0.01);
+  const chestAccent = new THREE.Mesh(new THREE.BoxGeometry(0.39, 0.045, 0.305), materials.accent);
+  chestAccent.position.set(0, 0.36, -0.005);
+  torsoPivot.add(chestAccent);
+
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.092, 0.118, 0.10, 12), materials.bindingDark);
+  collar.position.set(0, 0.57, -0.01);
   torsoPivot.add(collar);
 
-  // Compact aero back protector pack
-  const backPack = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.34, 0.10), materials.pack);
-  backPack.position.set(0, 0.32, 0.155);
+  // Sculpted aerodynamic speed-pack / spine protector on upper back
+  const backPack = new THREE.Mesh(new THREE.CapsuleGeometry(0.105, 0.24, 6, 10), materials.pack);
+  backPack.scale.set(1.15, 1.0, 0.55);
+  backPack.position.set(0, 0.34, 0.145);
   backPack.castShadow = true;
   torsoPivot.add(backPack);
 
-  // Head + Helmet + Mirrored Goggles
+  const packStripe = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.26, 0.03), materials.accent);
+  packStripe.position.set(0, 0.34, 0.205);
+  torsoPivot.add(packStripe);
+
+  // Sculpted Glossy Aero Ski Helmet + Iridescent Mirrored Goggles
   const headPivot = new THREE.Group();
   headPivot.position.set(0, 0.62, -0.02);
   torsoPivot.add(headPivot);
 
-  const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.155, 16, 14), materials.helmet);
-  helmet.scale.set(0.95, 1.02, 1.08);
-  helmet.position.set(0, 0.11, 0.01);
-  helmet.castShadow = true;
-  headPivot.add(helmet);
+  const helmetShell = new THREE.Mesh(new THREE.SphereGeometry(0.156, 20, 16), materials.helmet);
+  helmetShell.scale.set(0.95, 1.02, 1.12);
+  helmetShell.position.set(0, 0.115, 0.015);
+  helmetShell.castShadow = true;
+  headPivot.add(helmetShell);
 
-  const helmetStripe = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.16, 0.28), materials.accent);
-  helmetStripe.position.set(0, 0.18, 0.01);
-  headPivot.add(helmetStripe);
+  // Aerodynamic rear spoiler crest on helmet
+  const aeroFin = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.055, 0.24), materials.accent);
+  aeroFin.position.set(0, 0.245, 0.04);
+  aeroFin.rotation.x = -0.18;
+  headPivot.add(aeroFin);
 
-  // Curved ski goggles sitting cleanly over the front face (-Z)
+  // Ear shields & goggle retention clip
+  for (const side of [-1, 1]) {
+    const earPad = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.042, 0.032, 10), materials.bindingDark);
+    earPad.rotation.z = Math.PI * 0.5;
+    earPad.position.set(side * 0.142, 0.065, 0.025);
+    headPivot.add(earPad);
+  }
+
+  const goggleClip = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.055, 0.024), materials.metal);
+  goggleClip.position.set(0, 0.105, 0.185);
+  headPivot.add(goggleClip);
+
+  // Wrap-around glossy mirrored alpine goggles (-Z front face)
+  const goggleFrame = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.147, 0.147, 0.098, 20, 1, false, Math.PI * 0.64, Math.PI * 0.72),
+    materials.bindingDark,
+  );
+  goggleFrame.position.set(0, 0.105, -0.018);
+  headPivot.add(goggleFrame);
+
   const goggles = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.142, 0.142, 0.088, 16, 1, false, Math.PI * 0.66, Math.PI * 0.68),
+    new THREE.CylinderGeometry(0.150, 0.150, 0.080, 20, 1, false, Math.PI * 0.66, Math.PI * 0.68),
     materials.goggles,
   );
-  goggles.position.set(0, 0.105, -0.02);
+  goggles.position.set(0, 0.105, -0.022);
   headPivot.add(goggles);
 
-  const goggleStrap = new THREE.Mesh(new THREE.TorusGeometry(0.146, 0.018, 6, 18), materials.accent);
+  const goggleStrap = new THREE.Mesh(new THREE.TorusGeometry(0.150, 0.017, 8, 22), materials.accent);
   goggleStrap.rotation.x = Math.PI * 0.5;
-  goggleStrap.position.set(0, 0.11, 0.01);
+  goggleStrap.position.set(0, 0.11, 0.015);
   headPivot.add(goggleStrap);
 
-  // Articulated Left & Right Arms + Gloves + Ski Poles
+  // Articulated Left & Right Arms + Gloves + Curved Racing Ski Poles
   function buildArm(side) {
     const shoulder = new THREE.Group();
-    shoulder.position.set(side * 0.24, 0.48, 0);
+    shoulder.position.set(side * 0.25, 0.49, 0);
     torsoPivot.add(shoulder);
 
-    const upperArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.058, 0.22, 6, 8), materials.jacket);
+    const shoulderCap = new THREE.Mesh(new THREE.SphereGeometry(0.068, 10, 8), materials.jacketTrim);
+    shoulder.add(shoulderCap);
+
+    const upperArm = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.052, 0.27, 10), materials.jacket);
     upperArm.position.set(0, -0.14, 0);
     upperArm.castShadow = true;
     shoulder.add(upperArm);
@@ -253,7 +457,10 @@ function buildSkierRig() {
     elbow.position.set(0, -0.28, 0);
     shoulder.add(elbow);
 
-    const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.21, 6, 8), materials.jacketTrim);
+    const elbowGuard = new THREE.Mesh(new THREE.SphereGeometry(0.054, 10, 8), materials.bindingDark);
+    elbow.add(elbowGuard);
+
+    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.042, 0.25, 10), materials.jacketTrim);
     forearm.position.set(0, -0.13, 0);
     forearm.castShadow = true;
     elbow.add(forearm);
@@ -262,7 +469,8 @@ function buildSkierRig() {
     hand.position.set(0, -0.26, 0);
     elbow.add(hand);
 
-    const glove = new THREE.Mesh(new THREE.SphereGeometry(0.056, 8, 8), materials.glove);
+    const glove = new THREE.Mesh(new THREE.CapsuleGeometry(0.044, 0.045, 6, 8), materials.glove);
+    glove.rotation.x = Math.PI * 0.4;
     hand.add(glove);
 
     const pole = createPoleAssembly(materials);
@@ -280,6 +488,7 @@ function buildSkierRig() {
         node.geometry?.dispose();
       }
     });
+    sharedSkiGeo.dispose();
     Object.values(materials).forEach((m) => m.dispose());
   }
 
@@ -301,25 +510,34 @@ function buildSkierRig() {
 }
 
 // ============================================================================
-// 2. Persistent Dual Ski Carve Trails (Dynamic Ribbon Meshes)
+// 2. Persistent Dual Carved Ski Tracks with 3D Recessed Groove + Raised Snow Lips
 // ============================================================================
 
 function createSingleSkiTrail(maxPoints = 260) {
-  const vertexCount = maxPoints * 2;
+  // 4 vertices across each track cross-section:
+  // [0: outer left snow berm, 1: left trench floor, 2: right trench floor, 3: outer right snow berm]
+  const vertsPerSample = 4;
+  const vertexCount = maxPoints * vertsPerSample;
   const positions = new Float32Array(vertexCount * 3);
   const colors = new Float32Array(vertexCount * 4);
-  const indices = new Uint16Array((maxPoints - 1) * 6);
+  const indices = new Uint16Array((maxPoints - 1) * 18);
 
+  let ptr = 0;
   for (let i = 0; i < maxPoints - 1; i += 1) {
-    const v = i * 2;
-    const idx = i * 6;
-    indices[idx] = v;
-    indices[idx + 1] = v + 2;
-    indices[idx + 2] = v + 1;
-
-    indices[idx + 3] = v + 1;
-    indices[idx + 4] = v + 2;
-    indices[idx + 5] = v + 3;
+    const a = i * vertsPerSample;
+    const b = (i + 1) * vertsPerSample;
+    for (let strip = 0; strip < 3; strip += 1) {
+      const a0 = a + strip;
+      const a1 = a0 + 1;
+      const b0 = b + strip;
+      const b1 = b0 + 1;
+      indices[ptr++] = a0;
+      indices[ptr++] = b0;
+      indices[ptr++] = a1;
+      indices[ptr++] = a1;
+      indices[ptr++] = b0;
+      indices[ptr++] = b1;
+    }
   }
 
   const geometry = new THREE.BufferGeometry();
@@ -335,7 +553,7 @@ function createSingleSkiTrail(maxPoints = 260) {
   const material = new THREE.MeshBasicMaterial({
     vertexColors: true,
     transparent: true,
-    opacity: 0.84,
+    opacity: 0.90,
     depthWrite: false,
     side: THREE.DoubleSide,
     polygonOffset: true,
@@ -347,7 +565,6 @@ function createSingleSkiTrail(maxPoints = 260) {
   mesh.frustumCulled = false;
   mesh.renderOrder = 2;
 
-  // Chronological ring buffer of points
   const samples = [];
 
   function clear() {
@@ -360,6 +577,9 @@ function createSingleSkiTrail(maxPoints = 260) {
       x: centerPos.x + normalVec.x * 0.055,
       y: centerPos.y + normalVec.y * 0.055,
       z: centerPos.z + normalVec.z * 0.055,
+      nx: normalVec.x,
+      ny: normalVec.y,
+      nz: normalVec.z,
       rx: rightVec.x * (isBreak ? 0 : halfWidth),
       ry: rightVec.y * (isBreak ? 0 : halfWidth),
       rz: rightVec.z * (isBreak ? 0 : halfWidth),
@@ -379,45 +599,74 @@ function createSingleSkiTrail(maxPoints = 260) {
 
     for (let i = 0; i < len; i += 1) {
       const s = samples[i];
-      const vBase = i * 6;
-      const cBase = i * 8;
+      const vBase = i * 12;
+      const cBase = i * 16;
 
-      // Left ribbon edge
-      positions[vBase] = s.x - s.rx;
-      positions[vBase + 1] = s.y - s.ry;
-      positions[vBase + 2] = s.z - s.rz;
+      // Cross-section offsets: raised snow lips on outside, recessed groove inside
+      const lipLift = s.isBreak ? 0 : 0.042 * s.intensity;
+      const grooveDepth = s.isBreak ? 0 : -0.015;
 
-      // Right ribbon edge
-      positions[vBase + 3] = s.x + s.rx;
-      positions[vBase + 4] = s.y + s.ry;
-      positions[vBase + 5] = s.z + s.rz;
+      // 0: Outer left pushed snow lip
+      positions[vBase + 0] = s.x - s.rx * 1.55 + s.nx * lipLift;
+      positions[vBase + 1] = s.y - s.ry * 1.55 + s.ny * lipLift;
+      positions[vBase + 2] = s.z - s.rz * 1.55 + s.nz * lipLift;
 
-      // Smooth fade at oldest 25% of trail + clean zero alpha across airborne breaks
+      // 1: Inner left carved trench groove
+      positions[vBase + 3] = s.x - s.rx * 0.65 + s.nx * grooveDepth;
+      positions[vBase + 4] = s.y - s.ry * 0.65 + s.ny * grooveDepth;
+      positions[vBase + 5] = s.z - s.rz * 0.65 + s.nz * grooveDepth;
+
+      // 2: Inner right carved trench groove
+      positions[vBase + 6] = s.x + s.rx * 0.65 + s.nx * grooveDepth;
+      positions[vBase + 7] = s.y + s.ry * 0.65 + s.ny * grooveDepth;
+      positions[vBase + 8] = s.z + s.rz * 0.65 + s.nz * grooveDepth;
+
+      // 3: Outer right pushed snow lip
+      positions[vBase + 9] = s.x + s.rx * 1.55 + s.nx * lipLift;
+      positions[vBase + 10] = s.y + s.ry * 1.55 + s.ny * lipLift;
+      positions[vBase + 11] = s.z + s.rz * 1.55 + s.nz * lipLift;
+
       const ageRatio = i / (len - 1);
       const tailFade = Math.min(1, ageRatio * 4.0);
       const prevBreak = i > 0 && samples[i - 1].isBreak;
       const nextBreak = i < len - 1 && samples[i + 1].isBreak;
       const alpha = s.isBreak || prevBreak || nextBreak ? 0 : tailFade * s.intensity;
 
-      // Crisp recessed alpine glacier-blue snow trench color
-      const r = 0.36;
-      const g = 0.51;
-      const b = 0.72;
+      // Outer snow rim highlight (warm sunlit snow berm, fades softly at edges)
+      const lipR = 0.99;
+      const lipG = 0.98;
+      const lipB = 0.96;
+      const lipA = alpha * 0.42;
 
-      colors[cBase] = r;
-      colors[cBase + 1] = g;
-      colors[cBase + 2] = b;
-      colors[cBase + 3] = alpha;
+      // Inner recessed carved shadow trench (cool alpine blue-violet depth)
+      const trR = 0.30;
+      const trG = 0.43;
+      const trB = 0.68;
 
-      colors[cBase + 4] = r;
-      colors[cBase + 5] = g;
-      colors[cBase + 6] = b;
+      colors[cBase + 0] = lipR;
+      colors[cBase + 1] = lipG;
+      colors[cBase + 2] = lipB;
+      colors[cBase + 3] = lipA;
+
+      colors[cBase + 4] = trR;
+      colors[cBase + 5] = trG;
+      colors[cBase + 6] = trB;
       colors[cBase + 7] = alpha;
+
+      colors[cBase + 8] = trR;
+      colors[cBase + 9] = trG;
+      colors[cBase + 10] = trB;
+      colors[cBase + 11] = alpha;
+
+      colors[cBase + 12] = lipR;
+      colors[cBase + 13] = lipG;
+      colors[cBase + 14] = lipB;
+      colors[cBase + 15] = lipA;
     }
 
     posAttr.needsUpdate = true;
     colAttr.needsUpdate = true;
-    geometry.setDrawRange(0, (len - 1) * 6);
+    geometry.setDrawRange(0, (len - 1) * 18);
   }
 
   function dispose() {
