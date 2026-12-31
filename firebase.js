@@ -19,14 +19,13 @@ import {
   serverTimestamp,
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
 
-// PASTE YOUR FIREBASE WEB CONFIG HERE:
 const firebaseConfig = {
-  apiKey: '',
-  authDomain: '',
-  projectId: '',
-  storageBucket: '',
-  messagingSenderId: '',
-  appId: '',
+  apiKey: "AIzaSyBg4ZDtNpOc3NhiLjBsStltE0VS-Id1Cx0",
+  authDomain: "skiing-game.firebaseapp.com",
+  projectId: "skiing-game",
+  storageBucket: "skiing-game.firebasestorage.app",
+  messagingSenderId: "793072632946",
+  appId: "1:793072632946:web:8ee58125fd6c09b0f22eeb"
 };
 
 function hasValidConfig(cfg) {
