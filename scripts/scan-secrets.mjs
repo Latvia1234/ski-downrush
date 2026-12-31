@@ -16,6 +16,7 @@ const FORBIDDEN_FILE_PATTERNS = [
   /^\.env\.(?!example$).+/,
   /\.local$/i,
   /^serviceAccountKey\.json$/i,
+  /^firebase-config\.json$/i,
   /firebase-adminsdk.*\.json$/i,
   /\.(pem|key|p12|pfx|jks|keystore)$/i,
   /^credentials\.json$/i,

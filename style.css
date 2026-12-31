@@ -1,0 +1,264 @@
+/* ==========================================================================
+   Ski Downrush — Minimal Reset, Full-Viewport Canvas & Alpine HUD
+   ========================================================================== */
+
+:root {
+  color-scheme: dark;
+  --bg-dark: #09131f;
+  --hud-bg: rgba(9, 19, 31, 0.56);
+  --hud-bg-hover: rgba(18, 36, 58, 0.78);
+  --hud-border: rgba(208, 229, 255, 0.22);
+  --text-main: #f3f8ff;
+  --text-dim: #b4cde8;
+  --accent-ice: #8ad0ff;
+  --accent-warm: #ffd89b;
+  --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  background-color: var(--bg-dark);
+  color: var(--text-main);
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  touch-action: none;
+  overscroll-behavior: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  isolation: isolate;
+}
+
+.viewport {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+/* Shared Glass HUD Card */
+.hud-card {
+  background: var(--hud-bg);
+  border: 1px solid var(--hud-border);
+  border-radius: 0.85rem;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 10px 30px rgba(4, 10, 20, 0.28);
+}
+
+/* Top HUD */
+.hud-top {
+  position: fixed;
+  inset-block-start: max(0.9rem, env(safe-area-inset-top));
+  inset-inline: max(0.9rem, env(safe-area-inset-left))
+    max(0.9rem, env(safe-area-inset-right));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.65rem;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.hud-brand {
+  padding: 0.65rem 0.95rem;
+  pointer-events: auto;
+}
+
+.brand-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.brand-title {
+  font-size: 0.98rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  line-height: 1.1;
+}
+
+.seed-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  background: rgba(138, 208, 255, 0.18);
+  border: 1px solid rgba(138, 208, 255, 0.42);
+  color: var(--accent-ice);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+}
+
+.brand-subtitle {
+  margin-top: 0.24rem;
+  font-size: 0.73rem;
+  color: var(--text-dim);
+  letter-spacing: 0.03em;
+}
+
+.hud-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  pointer-events: auto;
+}
+
+.metric {
+  min-width: 5.3rem;
+  padding: 0.52rem 0.78rem;
+}
+
+.metric dt {
+  font-size: 0.64rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+  color: var(--text-dim);
+}
+
+.metric dd {
+  margin-top: 0.16rem;
+  font-size: 0.96rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Bottom Controls Dock */
+.hud-bottom {
+  position: fixed;
+  inset-block-end: max(1rem, env(safe-area-inset-bottom));
+  inset-inline: 0;
+  display: flex;
+  justify-content: center;
+  padding-inline: 0.9rem;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.control-dock {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0.45rem;
+  pointer-events: auto;
+}
+
+.ctrl-btn {
+  min-height: 2.5rem;
+  padding: 0.5rem 0.95rem;
+  border-radius: 0.62rem;
+  border: 1px solid var(--hud-border);
+  background: rgba(15, 31, 51, 0.65);
+  color: var(--text-main);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 140ms ease, border-color 140ms ease,
+    transform 100ms ease;
+}
+
+.ctrl-btn:hover {
+  background: var(--hud-bg-hover);
+  border-color: rgba(208, 229, 255, 0.45);
+}
+
+.ctrl-btn:active {
+  transform: scale(0.97);
+}
+
+.ctrl-btn:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+
+.ctrl-btn--primary {
+  background: var(--accent-ice);
+  border-color: transparent;
+  color: #07192c;
+  font-weight: 700;
+}
+
+.ctrl-btn--primary:hover {
+  background: #a9deff;
+  border-color: transparent;
+}
+
+.ctrl-btn--primary[aria-pressed="true"] {
+  background: var(--accent-warm);
+  color: #201507;
+}
+
+/* WebGL Fallback */
+.fallback-overlay {
+  position: fixed;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  width: min(28rem, calc(100% - 2rem));
+  padding: 1.5rem;
+  border-radius: 0.9rem;
+  background: rgba(9, 19, 31, 0.94);
+  border: 1px solid var(--hud-border);
+  text-align: center;
+  z-index: 20;
+}
+
+.fallback-overlay h2 {
+  font-size: 1.15rem;
+  margin-bottom: 0.45rem;
+}
+
+.fallback-overlay p {
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+
+@media (max-width: 640px) {
+  .metric {
+    min-width: 4.5rem;
+    padding: 0.42rem 0.6rem;
+  }
+
+  .metric dd {
+    font-size: 0.86rem;
+  }
+
+  .ctrl-btn {
+    padding: 0.45rem 0.72rem;
+    font-size: 0.78rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ctrl-btn {
+    transition: none;
+  }
+}

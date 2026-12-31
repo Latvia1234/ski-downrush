@@ -1,87 +1,67 @@
 # Ski Downrush
 
-**Ski Downrush** is a 3D alpine skiing web game built with [Three.js](https://threejs.org/) and [Vite](https://vite.dev/), structured around a **security-first static web architecture** ready for deployment on Cloudflare Pages.
+**Ski Downrush** is a 3D Downhill Daily Skiing Time-Trial web game inspired by [Downrush.net](https://downrush.net/), built with plain HTML, CSS, and Three.js ES modules loaded directly via CDN (`unpkg`) with **zero build configuration** for instant static hosting on Cloudflare Pages.
 
-## Features
+## Key Features
 
-- **3D Alpine Slope Starter**: Procedural snow run, alpine pine trees, red/blue slalom gates, directional lighting with shadows, smooth carving controls (`A`/`D`, Arrow keys, or pointer/touch drag), pause (`Space`), and quick reset (`R`).
-- **Security-First Defaults**:
-  - Strict `.gitignore` blocking `.env*`, `*.local`, Firebase Admin SDK JSON files (`serviceAccountKey.json`, `*-firebase-adminsdk-*.json`), private keys (`*.pem`, `*.key`), dependencies, and build artifacts.
-  - Strict static HTTP security headers in `public/_headers` (Content Security Policy without `unsafe-inline` or `unsafe-eval`, HSTS, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, COOP, and CORP).
-  - Safe DOM updates using `textContent` only (no `innerHTML` or string-evaluated sinks).
-  - Local bundled Three.js dependency (zero third-party runtime CDN scripts).
-  - Built-in pre-commit secret scanner (`npm run scan:secrets`).
+- **Zero-Build Static Architecture**: Pure HTML5, CSS3, and native browser ES modules (`importmap` + pinned `three@0.172.0` from `unpkg.com`). No Node bundlers or build steps required.
+- **Daily Seeded Alpine Mountain (`YYYY-MM-DD`)**: Layered fractional Brownian motion (fBM) noise seeded deterministically by today's UTC date (`YYYY-MM-DD`) so every player skis the exact same winding downhill mountain course each day.
+- **Custom Snow & Cliff Shader**:
+  - Slope-based material blending: gentle terrain renders as crisp textured snow with view-dependent sun-glint specular micro-sparkles; faces steeper than **32°** transition into layered dark alpine granite/slate rock.
+  - Cool glacier-blue ambient shadow tinting paired with warm low-angle sunlight highlights.
+- **Atmospheric Lighting & Reflections**:
+  - Low-angle warm `DirectionalLight` (`#fff4e0`) with `PCFSoftShadowMap` shadows.
+  - Icy-blue `HemisphereLight` (`#a8c7ff` sky / `#5d6f8f` ground bounce).
+  - Procedural `Sky` shader fed into `PMREMGenerator` for realistic alpine environment lighting.
+  - Pale icy-blue `FogExp2` (`#c6d8eb`) for distant ridge depth and `ACESFilmicToneMapping` (`exposure = 1.05`).
+- **Mobile & iPad Ready**: Pixel ratio capped at `Math.min(window.devicePixelRatio, 2)` and `touch-action: none` for responsive touch controls.
+- **Smooth Slope Inspection Glide**: Built-in camera glide tracks smoothly down the winding daily course with HUD controls to pause/resume, adjust glide speed, switch inspection vantage points, or reset to the summit.
 
 ## Project Structure
 
 ```text
 ski-downrush/
-├── .env.example             # Public client env variable names (placeholders only)
-├── .gitignore               # Strict ignore rules for secrets, keys, and build output
-├── index.html               # Strict-CSP-compliant HTML5 entrypoint
-├── package.json             # Dependencies and npm scripts
-├── vite.config.js           # Static production build configuration
-├── public/
-│   └── _headers             # Cloudflare Pages security headers
+├── index.html               # Full-viewport canvas, importmap, and minimal HUD
+├── style.css                # Full-screen iPad-friendly styling & HUD overlay
+├── scene.js                 # Three.js renderer, lighting, Sky PMREM, and fog
+├── terrain.js               # Daily-seeded fBM terrain, snow/rock shader, height/normal API, and glide camera
+├── main.js                  # Application loop, HUD telemetry, and controls
+├── _headers                 # Cloudflare Pages security headers
+├── .gitignore               # Strict ignore rules for env files, keys, and local artifacts
+├── .env.example             # Placeholder-only reference template (no real values)
 ├── scripts/
-│   └── scan-secrets.mjs     # Zero-dependency secret & sensitive-file scanner
-└── src/
-    ├── main.js              # Bootstrap and safe HUD telemetry binding
-    ├── config/
-    │   └── env.js           # Frozen, validated VITE_* client config reader
-    ├── game/
-    │   └── SkiScene.js      # Modular Three.js 3D skiing scene and loop
-    └── styles/
-        └── main.css         # Responsive, accessible alpine HUD styling
+│   └── scan-secrets.mjs     # Zero-dependency pre-commit secret scanner
+└── README.md
 ```
 
-## Getting Started
+## Terrain Module API (`terrain.js`)
 
-### Prerequisites
+- `getDailySeed()`: Returns today's deterministic UTC date string (`YYYY-MM-DD`) and numeric seed.
+- `getTerrainHeight(x, z)`: Exact procedural elevation at world `(x, z)` for grounding skiers, gates, and trees.
+- `getTerrainNormal(x, z)`: Exact unit surface normal (`THREE.Vector3`) at world `(x, z)` for slope alignment and carving physics.
+- `getCourseCenterX(z)`: Returns the winding downhill centerline X coordinate at distance `z`.
 
-- Node.js 20+ and npm
+## Running Locally
 
-### Local Development
+Serve the repository root with any static HTTP server:
 
 ```bash
-npm install
-cp .env.example .env.local
-npm run dev
+python3 -m http.server 8080
 ```
 
-### Production Build & Secret Scan
+Then open `http://localhost:8080`.
+
+## Deploying on Cloudflare Pages (Zero Build)
+
+- **Framework preset**: None
+- **Build command**: *(leave empty)*
+- **Build output directory**: `/` (repository root)
+
+## Security Hygiene
+
+- Never commit `.env`, `.env.local`, `serviceAccountKey.json`, `firebase-config.json`, private keys (`*.pem`, `*.key`), or personal tokens.
+- Run the included secret scanner before commits:
 
 ```bash
-npm run scan:secrets
-npm run build
-npm run preview
+node scripts/scan-secrets.mjs
 ```
-
-The production build writes static files (including `_headers`) to `dist/`.
-
-## Security & Environment Configuration
-
-Never commit `.env`, `.env.local`, Firebase Admin service account JSON files, Personal Access Tokens, or private keys to this repository.
-
-### 1. Antigravity Project Settings > Environment (Private Automation & CLI Credentials)
-
-Store private credentials used by build/deploy automation or CLI tools here — **never** in Git or in `VITE_*` variables:
-
-- `FIREBASE_TOKEN` (or `GOOGLE_APPLICATION_CREDENTIALS` path) for non-interactive Firebase CLI deployments.
-- `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` if deploying via Wrangler CLI.
-- Any backend admin secrets or private signing keys.
-
-### 2. Cloudflare Pages Environment Variables
-
-- **Static frontend build variables** (`VITE_*` prefix only): safe public client configuration injected into the static bundle at build time (e.g., `VITE_APP_NAME`, `VITE_APP_ENV`, `VITE_API_BASE_URL`, or public Firebase Web SDK identifiers like `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`). Note that Firebase Web SDK config values are public identifiers — protect user data strictly with Firebase Security Rules and Firebase App Check.
-- **Private server-side secrets** (only if you later add Cloudflare Pages Functions): configure as **Encrypted** variables without the `VITE_` prefix so they are never bundled into client JavaScript.
-
-### Updating Content Security Policy (CSP)
-
-The default `public/_headers` sets `connect-src 'self'`. If you later enable Firebase Web SDK or a hosted leaderboard API, add only the exact required `https://` origins to `connect-src` in `public/_headers`.
-
-## Deployment on Cloudflare Pages
-
-- **Build command**: `npm run build`
-- **Build output directory**: `dist`
-- **Node version**: `22` (set via `NODE_VERSION` in Cloudflare Pages Environment Variables if needed)

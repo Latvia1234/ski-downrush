@@ -2,73 +2,101 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
-    <meta name="theme-color" content="#0b1d33" />
+    <meta name="theme-color" content="#09131f" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta
       name="description"
-      content="Ski Downrush — a 3D Three.js alpine skiing game built with a security-first static web architecture."
+      content="Ski Downrush — 3D Downhill Daily Skiing Time-Trial inspired by Downrush.net."
     />
-    <title>Ski Downrush</title>
-    <link rel="stylesheet" href="/src/styles/main.css" />
+    <title>Ski Downrush — Daily Alpine Time-Trial</title>
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="stylesheet" href="./style.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://unpkg.com/three@0.172.0/build/three.module.js",
+          "three/addons/": "https://unpkg.com/three@0.172.0/examples/jsm/"
+        }
+      }
+    </script>
   </head>
   <body>
-    <main id="app" class="game-shell">
+    <main class="stage" aria-label="Ski Downrush 3D Alpine Course">
       <canvas
-        id="game-canvas"
-        class="game-canvas"
-        aria-label="Ski Downrush 3D alpine slope"
+        id="viewport"
+        class="viewport"
+        aria-label="3D alpine mountain ski course"
       ></canvas>
 
-      <header class="hud-bar" aria-label="Game telemetry">
-        <div class="hud-brand">
-          <h1 id="app-title" class="hud-title">Ski Downrush</h1>
-          <span id="status-badge" class="status-badge" role="status" aria-live="polite">
-            Ready
-          </span>
+      <header class="hud-top" aria-label="Daily course telemetry">
+        <div class="hud-card hud-brand">
+          <div class="brand-row">
+            <h1 class="brand-title">SKI DOWNRUSH</h1>
+            <span id="daily-seed" class="seed-pill" title="Daily deterministic mountain seed">
+              ----/--/--
+            </span>
+          </div>
+          <p id="mode-label" class="brand-subtitle">Daily Course &bull; Inspection Glide</p>
         </div>
 
-        <dl class="hud-metrics">
-          <div class="metric-card">
-            <dt>Speed</dt>
-            <dd id="metric-speed">0 km/h</dd>
+        <dl class="hud-metrics" aria-label="Live slope measurements">
+          <div class="hud-card metric">
+            <dt>Altitude</dt>
+            <dd id="hud-altitude">0 m</dd>
           </div>
-          <div class="metric-card">
-            <dt>Distance</dt>
-            <dd id="metric-distance">0 m</dd>
+          <div class="hud-card metric">
+            <dt>Run</dt>
+            <dd id="hud-distance">0 m</dd>
           </div>
-          <div class="metric-card">
-            <dt>Gates</dt>
-            <dd id="metric-gates">0</dd>
+          <div class="hud-card metric">
+            <dt>Slope</dt>
+            <dd id="hud-slope">0.0&deg;</dd>
+          </div>
+          <div class="hud-card metric">
+            <dt>Course</dt>
+            <dd id="hud-progress">0%</dd>
           </div>
         </dl>
-
-        <div class="hud-actions">
-          <button id="toggle-pause-btn" type="button" class="hud-button">
-            Pause
-          </button>
-          <button id="restart-btn" type="button" class="hud-button hud-button--secondary">
-            Restart
-          </button>
-        </div>
       </header>
 
-      <footer class="hud-controls" aria-label="Controls hint">
-        <p>Steer: <kbd>A</kbd>/<kbd>D</kbd>, <kbd>&larr;</kbd>/<kbd>&rarr;</kbd>, or drag &bull; Pause: <kbd>Space</kbd> &bull; Reset: <kbd>R</kbd></p>
-      </footer>
+      <nav class="hud-bottom" aria-label="Camera inspection controls">
+        <div class="hud-card control-dock">
+          <button id="btn-pause" type="button" class="ctrl-btn ctrl-btn--primary" aria-pressed="false">
+            Pause
+          </button>
+          <button id="btn-speed" type="button" class="ctrl-btn">
+            Speed: Slow
+          </button>
+          <button id="btn-view" type="button" class="ctrl-btn">
+            View: Slope
+          </button>
+          <button id="btn-reset" type="button" class="ctrl-btn">
+            Summit
+          </button>
+        </div>
+      </nav>
 
       <section
-        id="fallback-panel"
-        class="fallback-panel"
+        id="webgl-fallback"
+        class="fallback-overlay"
         hidden
         role="alert"
         aria-live="assertive"
       >
-        <h2 id="fallback-heading">Unable to start 3D slope</h2>
-        <p id="fallback-message"></p>
+        <h2>WebGL Unavailable</h2>
+        <p id="fallback-text">
+          Unable to initialize the 3D alpine renderer. Please enable WebGL and reload.
+        </p>
       </section>
     </main>
 
-    <script type="module" src="/src/main.js"></script>
+    <script type="module" src="./main.js"></script>
   </body>
 </html>
