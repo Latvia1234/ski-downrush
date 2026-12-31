@@ -1,5 +1,5 @@
 /*
-  Content-Security-Policy: default-src 'none'; script-src 'self' 'sha256-XJp/Xwkyl6QH4q5DnSHnp1pJrSbjlsDwiCQyMVpB798=' https://unpkg.com; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://unpkg.com; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'; upgrade-insecure-requests
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'sha256-XJp/Xwkyl6QH4q5DnSHnp1pJrSbjlsDwiCQyMVpB798=' https://unpkg.com https://www.gstatic.com; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://unpkg.com https://www.gstatic.com https://*.googleapis.com https://*.firebaseio.com; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'; upgrade-insecure-requests
   Strict-Transport-Security: max-age=31536000; includeSubDomains
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY

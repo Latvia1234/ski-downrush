@@ -49,6 +49,12 @@ export function createControls(domElement, { onRestart } = {}) {
   }
 
   function handleKeyDown(event) {
+    if (
+      document.activeElement instanceof HTMLInputElement ||
+      document.activeElement instanceof HTMLTextAreaElement
+    ) {
+      return;
+    }
     if (event.code === 'KeyA' || event.code === 'ArrowLeft') {
       keys.add('left');
     } else if (event.code === 'KeyD' || event.code === 'ArrowRight') {

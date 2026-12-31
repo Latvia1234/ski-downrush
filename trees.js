@@ -605,7 +605,7 @@ function createSnowCapMaterial(timeUniform, sunDirection) {
 
 function generateForestPlacements(rng) {
   const zStart = 55;
-  const zEnd = -1560;
+  const zEnd = -3080;
   const maxLateral = 138;
   const maxSlopeCos = Math.cos(THREE.MathUtils.degToRad(34.5)); // Stay off sheer granite cliffs
 
@@ -663,8 +663,8 @@ function generateForestPlacements(rng) {
   }
 
   const placements = [];
-  const targetCount = 2600;
-  const maxAttempts = 28000;
+  const targetCount = 3600;
+  const maxAttempts = 42000;
   const normalTmp = new THREE.Vector3();
 
   // Deep authentic alpine evergreen palette (spruce, mountain pine, dark blue-fir, cedar)

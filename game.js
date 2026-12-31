@@ -1,0 +1,980 @@
+import * as THREE from 'three';
+import {
+  getDailySeed,
+  getCourseCenterX,
+  getTerrainHeight,
+} from './terrain.js';
+import {
+  submitRun,
+  getLeaderboard,
+  isFirebaseConfigured,
+} from './firebase.js';
+
+export const COURSE_START_Z = 0;
+export const COURSE_FINISH_Z = -3000;
+export const CHECKPOINT_ZS = [-750, -1500, -2250];
+const GHOST_SAMPLE_INTERVAL = 1 / 15; // ~15 Hz recording
+
+const PB_STORAGE_PREFIX = 'ski-downrush:pb:';
+const NAME_STORAGE_KEY = 'ski-downrush:player-name';
+
+// ============================================================================
+// Formatting Helpers
+// ============================================================================
+
+export function formatTimeMs(seconds) {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds)) {
+    return '--.---s';
+  }
+  return `${Math.max(0, seconds).toFixed(3)}s`;
+}
+
+export function formatDelta(deltaSeconds) {
+  if (typeof deltaSeconds !== 'number' || !Number.isFinite(deltaSeconds)) {
+    return 'Setting Pace';
+  }
+  const abs = Math.abs(deltaSeconds).toFixed(3);
+  if (deltaSeconds <= -0.005) {
+    return `-${abs}s Faster`;
+  }
+  if (deltaSeconds >= 0.005) {
+    return `+${abs}s Slower`;
+  }
+  return 'Even Pace';
+}
+
+// ============================================================================
+// 1. Course Visuals: Start Gate, Red/Blue Slalom Flags, Checkpoints & Finish Banner
+// ============================================================================
+
+function createBannerTexture(label, accentHex, checkered = false) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    ctx.fillStyle = '#0c1c30';
+    ctx.fillRect(0, 0, 512, 128);
+
+    // Top and bottom racing stripes
+    ctx.fillStyle = accentHex;
+    ctx.fillRect(0, 0, 512, 16);
+    ctx.fillRect(0, 112, 512, 16);
+
+    if (checkered) {
+      const sq = 16;
+      for (let x = 0; x < 512; x += sq) {
+        const even = (x / sq) % 2 === 0;
+        ctx.fillStyle = even ? '#f4f9ff' : '#0c1c30';
+        ctx.fillRect(x, 16, sq, 12);
+        ctx.fillStyle = even ? '#0c1c30' : '#f4f9ff';
+        ctx.fillRect(x, 100, sq, 12);
+      }
+    }
+
+    ctx.fillStyle = '#f5faff';
+    ctx.font = '800 54px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, 256, 66);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function buildGateArchway({ z, width, height, label, bannerColor, checkered = false, disposables }) {
+  const gateGroup = new THREE.Group();
+  const cx = getCourseCenterX(z);
+  const leftX = cx - width * 0.5;
+  const rightX = cx + width * 0.5;
+  const leftY = getTerrainHeight(leftX, z);
+  const rightY = getTerrainHeight(rightX, z);
+  const topY = Math.max(leftY, rightY) + height;
+
+  const poleGeo = new THREE.CylinderGeometry(0.16, 0.2, 1, 10);
+  const redMat = new THREE.MeshStandardMaterial({ color: 0xe53935, roughness: 0.4 });
+  const blueMat = new THREE.MeshStandardMaterial({ color: 0x1e88e5, roughness: 0.4 });
+  disposables.geometries.push(poleGeo);
+  disposables.materials.push(redMat, blueMat);
+
+  // Left (red) and right (blue) gate pillars embedded deeply into snow
+  const leftH = topY - (leftY - 1.2);
+  const leftPole = new THREE.Mesh(poleGeo, redMat);
+  leftPole.scale.set(1, leftH, 1);
+  leftPole.position.set(leftX, leftY - 1.2 + leftH * 0.5, z);
+  leftPole.castShadow = true;
+  gateGroup.add(leftPole);
+
+  const rightH = topY - (rightY - 1.2);
+  const rightPole = new THREE.Mesh(poleGeo, blueMat);
+  rightPole.scale.set(1, rightH, 1);
+  rightPole.position.set(rightX, rightY - 1.2 + rightH * 0.5, z);
+  rightPole.castShadow = true;
+  gateGroup.add(rightPole);
+
+  // Overhead alpine banner
+  const bannerTex = createBannerTexture(label, bannerColor, checkered);
+  const bannerGeo = new THREE.BoxGeometry(width + 0.6, 1.9, 0.16);
+  const bannerMat = new THREE.MeshStandardMaterial({
+    map: bannerTex,
+    roughness: 0.45,
+    metalness: 0.05,
+  });
+  disposables.textures.push(bannerTex);
+  disposables.geometries.push(bannerGeo);
+  disposables.materials.push(bannerMat);
+
+  const banner = new THREE.Mesh(bannerGeo, bannerMat);
+  banner.position.set(cx, topY - 0.8, z);
+  banner.castShadow = true;
+  gateGroup.add(banner);
+
+  // Painted snow line across the gate threshold
+  const lineSegs = 16;
+  const linePositions = new Float32Array((lineSegs + 1) * 2 * 3);
+  const lineIndices = [];
+  for (let i = 0; i <= lineSegs; i += 1) {
+    const t = i / lineSegs;
+    const lx = THREE.MathUtils.lerp(leftX, rightX, t);
+    const lyF = getTerrainHeight(lx, z + 0.35) + 0.08;
+    const lyB = getTerrainHeight(lx, z - 0.35) + 0.08;
+    const base = i * 6;
+    linePositions[base] = lx;
+    linePositions[base + 1] = lyF;
+    linePositions[base + 2] = z + 0.35;
+    linePositions[base + 3] = lx;
+    linePositions[base + 4] = lyB;
+    linePositions[base + 5] = z - 0.35;
+    if (i < lineSegs) {
+      const a = i * 2;
+      lineIndices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+    }
+  }
+
+  const lineGeo = new THREE.BufferGeometry();
+  lineGeo.setAttribute('position', new THREE.BufferAttribute(linePositions, 3));
+  lineGeo.setIndex(lineIndices);
+  const lineMat = new THREE.MeshBasicMaterial({
+    color: bannerColor,
+    transparent: true,
+    opacity: 0.8,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  disposables.geometries.push(lineGeo);
+  disposables.materials.push(lineMat);
+
+  const snowLine = new THREE.Mesh(lineGeo, lineMat);
+  gateGroup.add(snowLine);
+
+  return gateGroup;
+}
+
+function buildCourseVisuals() {
+  const group = new THREE.Group();
+  group.name = 'DailySlalomCourse';
+
+  const disposables = {
+    geometries: [],
+    materials: [],
+    textures: [],
+  };
+
+  // Start Gate at z = 0
+  group.add(
+    buildGateArchway({
+      z: COURSE_START_Z + 4,
+      width: 15,
+      height: 6.4,
+      label: 'DOWNRUSH START',
+      bannerColor: '#1e88e5',
+      checkered: false,
+      disposables,
+    }),
+  );
+
+  // 3 Checkpoint Split Gates (-750m, -1500m, -2250m)
+  CHECKPOINT_ZS.forEach((cpZ, idx) => {
+    group.add(
+      buildGateArchway({
+        z: cpZ,
+        width: 22,
+        height: 6.8,
+        label: `CHECKPOINT ${idx + 1}`,
+        bannerColor: idx % 2 === 0 ? '#e53935' : '#1e88e5',
+        checkered: false,
+        disposables,
+      }),
+    );
+  });
+
+  // Grand Finish Gate & Finish Banner at z = -3000m
+  group.add(
+    buildGateArchway({
+      z: COURSE_FINISH_Z,
+      width: 26,
+      height: 8.2,
+      label: 'FINISH',
+      bannerColor: '#e53935',
+      checkered: true,
+      disposables,
+    }),
+  );
+
+  // Instanced Red & Blue Slalom Flag Pairs running down the winding 3000m course
+  const slalomEntries = [];
+  let gateIndex = 0;
+
+  for (let z = -65; z >= COURSE_FINISH_Z + 65; z -= 72) {
+    // Skip right on top of checkpoint archways
+    if (CHECKPOINT_ZS.some((cpZ) => Math.abs(z - cpZ) < 30)) {
+      continue;
+    }
+
+    const isRed = gateIndex % 2 === 0;
+    const centerX = getCourseCenterX(z);
+    // Gentle rhythmic slalom line oscillation inside the open ski corridor
+    const swayOffset = (isRed ? -1 : 1) * 4.5;
+    const gateHalfSpan = 7.6;
+
+    for (const side of [-1, 1]) {
+      const fx = centerX + swayOffset + side * gateHalfSpan;
+      const fy = getTerrainHeight(fx, z);
+      slalomEntries.push({ x: fx, y: fy, z, isRed, side });
+    }
+    gateIndex += 1;
+  }
+
+  const redEntries = slalomEntries.filter((e) => e.isRed);
+  const blueEntries = slalomEntries.filter((e) => !e.isRed);
+
+  const poleGeo = new THREE.CylinderGeometry(0.05, 0.055, 2.9, 8);
+  poleGeo.translate(0, 1.25, 0);
+
+  // Rectangular alpine slalom banner panel mounted between twin flag arms
+  const flagGeo = new THREE.BoxGeometry(0.86, 0.62, 0.028);
+  flagGeo.translate(0.45, 2.28, 0);
+
+  const redMat = new THREE.MeshStandardMaterial({ color: 0xe53935, roughness: 0.42 });
+  const blueMat = new THREE.MeshStandardMaterial({ color: 0x1e88e5, roughness: 0.42 });
+  disposables.geometries.push(poleGeo, flagGeo);
+  disposables.materials.push(redMat, blueMat);
+
+  function addInstancedFlags(entries, material) {
+    const count = entries.length;
+    if (count === 0) return;
+    const poleMesh = new THREE.InstancedMesh(poleGeo, material, count);
+    const flagMesh = new THREE.InstancedMesh(flagGeo, material, count);
+    poleMesh.castShadow = true;
+    flagMesh.castShadow = true;
+    poleMesh.frustumCulled = false;
+    flagMesh.frustumCulled = false;
+
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < count; i += 1) {
+      const e = entries[i];
+      dummy.position.set(e.x, e.y, e.z);
+      dummy.rotation.set(0, e.side > 0 ? 0 : Math.PI, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      poleMesh.setMatrixAt(i, dummy.matrix);
+      flagMesh.setMatrixAt(i, dummy.matrix);
+    }
+
+    poleMesh.instanceMatrix.needsUpdate = true;
+    flagMesh.instanceMatrix.needsUpdate = true;
+    group.add(poleMesh, flagMesh);
+  }
+
+  addInstancedFlags(redEntries, redMat);
+  addInstancedFlags(blueEntries, blueMat);
+
+  return {
+    group,
+    dispose() {
+      disposables.geometries.forEach((g) => g.dispose());
+      disposables.materials.forEach((m) => m.dispose());
+      disposables.textures.forEach((t) => t.dispose());
+    },
+  };
+}
+
+// ============================================================================
+// 2. Semi-Transparent Cyan "Ghost Skier" 3D Mesh
+// ============================================================================
+
+function buildGhostSkierRig() {
+  const root = new THREE.Group();
+  root.name = 'CyanGhostSkier';
+  root.visible = false;
+
+  const cyanBodyMat = new THREE.MeshStandardMaterial({
+    color: 0x00d9ff,
+    emissive: 0x00b8e6,
+    emissiveIntensity: 0.65,
+    roughness: 0.25,
+    metalness: 0.1,
+    transparent: true,
+    opacity: 0.56,
+    depthWrite: false,
+  });
+
+  const cyanAccentMat = new THREE.MeshBasicMaterial({
+    color: 0x4df4ff,
+    transparent: true,
+    opacity: 0.85,
+    depthWrite: false,
+  });
+
+  const leanPivot = new THREE.Group();
+  root.add(leanPivot);
+
+  // Twin translucent cyan carving skis
+  const skiGeo = new THREE.BoxGeometry(0.12, 0.03, 1.85);
+  for (const side of [-0.20, 0.20]) {
+    const ski = new THREE.Mesh(skiGeo, cyanAccentMat);
+    ski.position.set(side, 0.03, -0.04);
+    leanPivot.add(ski);
+  }
+
+  // Articulated legs + crouching torso + helmet
+  const legGeo = new THREE.CapsuleGeometry(0.08, 0.68, 6, 8);
+  for (const side of [-0.17, 0.17]) {
+    const leg = new THREE.Mesh(legGeo, cyanBodyMat);
+    leg.position.set(side, 0.50, 0.04);
+    leg.rotation.x = 0.22;
+    leanPivot.add(leg);
+  }
+
+  const torsoPivot = new THREE.Group();
+  torsoPivot.position.set(0, 0.92, 0.06);
+  leanPivot.add(torsoPivot);
+
+  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.19, 0.42, 6, 10), cyanBodyMat);
+  torso.position.set(0, 0.28, 0);
+  torsoPivot.add(torso);
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10), cyanAccentMat);
+  head.position.set(0, 0.70, -0.02);
+  torsoPivot.add(head);
+
+  // Translucent tucked arms + ski poles
+  const poleGeo = new THREE.CylinderGeometry(0.01, 0.01, 1.15, 6);
+  for (const side of [-1, 1]) {
+    const pole = new THREE.Mesh(poleGeo, cyanAccentMat);
+    pole.position.set(side * 0.28, 0.24, 0.42);
+    pole.rotation.x = -1.25;
+    torsoPivot.add(pole);
+  }
+
+  // Floating cyan chevron beacon above ghost helmet so rival is always readable down-slope
+  const beacon = new THREE.Mesh(new THREE.OctahedronGeometry(0.22, 0), cyanAccentMat);
+  beacon.position.set(0, 2.35, 0);
+  root.add(beacon);
+
+  function setPose(sample, elapsedTime) {
+    if (!sample) {
+      root.visible = false;
+      return;
+    }
+
+    root.visible = true;
+    root.position.set(sample.x, sample.y, sample.z);
+    root.rotation.set(0, sample.h ?? 0, 0);
+    leanPivot.rotation.z = sample.l ?? 0;
+
+    // Subtle speed tuck on ghost torso
+    const tuck = THREE.MathUtils.clamp(((sample.s ?? 15) - 10) / 24, 0, 1);
+    torsoPivot.rotation.x = -(0.3 + tuck * 0.72);
+    torsoPivot.position.y = 0.94 - tuck * 0.16;
+
+    // Gentle floating bob on beacon
+    beacon.position.y = 2.35 + Math.sin(elapsedTime * 4.2) * 0.14;
+    beacon.rotation.y = elapsedTime * 2.2;
+  }
+
+  function dispose() {
+    root.traverse((node) => {
+      if (node.isMesh) node.geometry?.dispose();
+    });
+    cyanBodyMat.dispose();
+    cyanAccentMat.dispose();
+  }
+
+  return { root, setPose, dispose };
+}
+
+// ============================================================================
+// 3. Ghost Interpolation & Live Pace Comparison Helpers
+// ============================================================================
+
+/**
+ * Interpolates a recorded ~15 Hz ghost run at exact runTime (seconds).
+ */
+function sampleGhostAtTime(points, timeSec) {
+  if (!Array.isArray(points) || points.length === 0) return null;
+  if (timeSec <= points[0].t) return points[0];
+  const last = points[points.length - 1];
+  if (timeSec >= last.t) return last;
+
+  // Binary search for bracketing keyframes
+  let lo = 0;
+  let hi = points.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (points[mid].t <= timeSec) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+
+  const a = points[lo];
+  const b = points[hi];
+  const span = Math.max(b.t - a.t, 0.0001);
+  const alpha = THREE.MathUtils.clamp((timeSec - a.t) / span, 0, 1);
+
+  return {
+    t: timeSec,
+    x: THREE.MathUtils.lerp(a.x, b.x, alpha),
+    y: THREE.MathUtils.lerp(a.y, b.y, alpha),
+    z: THREE.MathUtils.lerp(a.z, b.z, alpha),
+    s: THREE.MathUtils.lerp(a.s ?? 0, b.s ?? 0, alpha),
+    l: THREE.MathUtils.lerp(a.l ?? 0, b.l ?? 0, alpha),
+    h: THREE.MathUtils.lerp(a.h ?? 0, b.h ?? 0, alpha),
+  };
+}
+
+/**
+ * Finds the ghost's elapsed time when crossing a given downhill `targetZ`
+ * so we can display live "Faster / Slower than best" delta continuously.
+ */
+function estimateGhostTimeAtZ(points, targetZ) {
+  if (!Array.isArray(points) || points.length < 2) return null;
+  for (let i = 1; i < points.length; i += 1) {
+    const prev = points[i - 1];
+    const curr = points[i];
+    if (curr.z <= targetZ && prev.z >= targetZ) {
+      const dz = prev.z - curr.z;
+      const alpha = dz > 0.0001 ? THREE.MathUtils.clamp((prev.z - targetZ) / dz, 0, 1) : 0;
+      return THREE.MathUtils.lerp(prev.t, curr.t, alpha);
+    }
+  }
+  return null;
+}
+
+// ============================================================================
+// 4. LocalStorage Personal Best Persistence
+// ============================================================================
+
+function loadPersonalBest(dateKey) {
+  try {
+    const raw = window.localStorage.getItem(PB_STORAGE_PREFIX + dateKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.time === 'number' && Array.isArray(parsed.ghostPoints)) {
+      return parsed;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+function savePersonalBest(dateKey, runData) {
+  try {
+    window.localStorage.setItem(PB_STORAGE_PREFIX + dateKey, JSON.stringify(runData));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function loadSavedPlayerName() {
+  try {
+    return window.localStorage.getItem(NAME_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function savePlayerName(name) {
+  try {
+    window.localStorage.setItem(NAME_STORAGE_KEY, name);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+// ============================================================================
+// 5. Downrush Daily Game Loop Controller
+// ============================================================================
+
+export function createDailyGame({ scene, skier, ui }) {
+  const { date: dailyDate } = getDailySeed();
+
+  const courseVisuals = buildCourseVisuals();
+  scene.add(courseVisuals.group);
+
+  const ghostRig = buildGhostSkierRig();
+  scene.add(ghostRig.root);
+
+  let personalBest = loadPersonalBest(dailyDate);
+  let leaderboardEntries = [];
+  let activeGhost = null; // { label, time, splits, ghostPoints }
+
+  // Active run recording state
+  let currentGhostPoints = [];
+  let nextSampleTime = 0;
+  let currentSplits = [null, null, null];
+  let finishHandled = false;
+  let completedRun = null; // { time, splits, ghostPoints, maxSpeedMph, isNewPB }
+  let splitToastTimer = 0;
+
+  function setActiveGhostFromPB() {
+    if (personalBest && personalBest.ghostPoints?.length > 1) {
+      activeGhost = {
+        label: `Personal Best (${formatTimeMs(personalBest.time)})`,
+        name: 'Personal Best',
+        time: personalBest.time,
+        splits: personalBest.splits || [],
+        ghostPoints: personalBest.ghostPoints,
+      };
+    } else {
+      activeGhost = null;
+    }
+    updateGhostHudLabel();
+  }
+
+  function setActiveGhostFromRun(entry, rankLabel = '') {
+    if (!entry || !Array.isArray(entry.ghostPoints) || entry.ghostPoints.length < 2) {
+      return;
+    }
+    const prefix = rankLabel ? `${rankLabel} ` : '';
+    activeGhost = {
+      label: `${prefix}${entry.name} (${formatTimeMs(entry.time)})`,
+      name: entry.name,
+      time: entry.time,
+      splits: entry.splits || [],
+      ghostPoints: entry.ghostPoints,
+    };
+    updateGhostHudLabel();
+  }
+
+  function updateGhostHudLabel() {
+    if (!ui.ghostBadgeEl) return;
+    ui.ghostBadgeEl.textContent = activeGhost
+      ? `Ghost: ${activeGhost.label}`
+      : 'Ghost: First Daily Run';
+  }
+
+  function showSplitToast(label, splitTime, delta) {
+    if (!ui.splitToastEl || !ui.splitToastTitleEl || !ui.splitToastDeltaEl) return;
+    ui.splitToastTitleEl.textContent = `${label} • ${formatTimeMs(splitTime)}`;
+    ui.splitToastDeltaEl.textContent = formatDelta(delta);
+    ui.splitToastDeltaEl.dataset.trend =
+      delta === null ? 'neutral' : delta <= -0.005 ? 'faster' : delta >= 0.005 ? 'slower' : 'neutral';
+    ui.splitToastEl.hidden = false;
+    splitToastTimer = 2.6;
+  }
+
+  function renderSplitPills() {
+    if (!ui.splitEls) return;
+    for (let i = 0; i < CHECKPOINT_ZS.length; i += 1) {
+      const el = ui.splitEls[i];
+      if (!el) continue;
+      const val = currentSplits[i];
+      el.textContent = val !== null ? formatTimeMs(val) : '--.---s';
+      el.dataset.crossed = val !== null ? 'true' : 'false';
+    }
+  }
+
+  function resetRunState() {
+    currentGhostPoints = [];
+    nextSampleTime = 0;
+    currentSplits = [null, null, null];
+    finishHandled = false;
+    completedRun = null;
+    splitToastTimer = 0;
+    if (ui.splitToastEl) ui.splitToastEl.hidden = true;
+    closeModal();
+    renderSplitPills();
+    updateGhostHudLabel();
+  }
+
+  function startFreshRun() {
+    skier.setPaused(false);
+    skier.reset();
+    resetRunState();
+    ui.onPauseChange?.(false);
+  }
+
+  // --------------------------------------------------------------------------
+  // End-of-Run & Top 10 Leaderboard Modal UI (Safe DOM construction, zero innerHTML)
+  // --------------------------------------------------------------------------
+
+  function closeModal() {
+    if (ui.modalEl) {
+      ui.modalEl.hidden = true;
+    }
+  }
+
+  function renderLeaderboardList() {
+    const listEl = ui.leaderboardListEl;
+    if (!listEl) return;
+    listEl.replaceChildren();
+
+    if (ui.leaderboardSourceEl) {
+      ui.leaderboardSourceEl.textContent = isFirebaseConfigured()
+        ? `Live Global Top 10 • ${dailyDate}`
+        : `Local Top 10 (${dailyDate}) • Add Firebase config in firebase.js for global sync`;
+    }
+
+    if (leaderboardEntries.length === 0) {
+      const emptyRow = document.createElement('li');
+      emptyRow.className = 'lb-empty';
+      emptyRow.textContent = 'No times posted yet for today. Finish a run to set the #1 ghost!';
+      listEl.appendChild(emptyRow);
+      return;
+    }
+
+    leaderboardEntries.slice(0, 10).forEach((entry, idx) => {
+      const row = document.createElement('li');
+      row.className = 'lb-row';
+
+      const rank = document.createElement('span');
+      rank.className = 'lb-rank';
+      rank.textContent = `#${idx + 1}`;
+
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'lb-name';
+      nameSpan.textContent = entry.name;
+
+      const timeSpan = document.createElement('span');
+      timeSpan.className = 'lb-time';
+      timeSpan.textContent = formatTimeMs(entry.time);
+
+      const raceBtn = document.createElement('button');
+      raceBtn.type = 'button';
+      raceBtn.className = 'lb-ghost-btn';
+      const hasGhost = Array.isArray(entry.ghostPoints) && entry.ghostPoints.length > 1;
+      raceBtn.disabled = !hasGhost;
+      raceBtn.textContent = hasGhost ? 'Race this Ghost' : 'No Ghost';
+      raceBtn.addEventListener('click', () => {
+        setActiveGhostFromRun(entry, `#${idx + 1}`);
+        startFreshRun();
+      });
+
+      row.append(rank, nameSpan, timeSpan, raceBtn);
+      listEl.appendChild(row);
+    });
+  }
+
+  function renderFinishSummary() {
+    if (!ui.finishSummaryEl) return;
+
+    if (!completedRun) {
+      ui.finishSummaryEl.hidden = true;
+      return;
+    }
+
+    ui.finishSummaryEl.hidden = false;
+
+    if (ui.finalTimeEl) {
+      ui.finalTimeEl.textContent = formatTimeMs(completedRun.time);
+    }
+
+    if (ui.pbBadgeEl) {
+      ui.pbBadgeEl.hidden = !completedRun.isNewPB;
+    }
+
+    if (ui.vsBestEl) {
+      const topEntry = leaderboardEntries[0];
+      if (topEntry) {
+        const deltaTop = completedRun.time - topEntry.time;
+        ui.vsBestEl.textContent = `vs Today's #1 (${topEntry.name}): ${formatDelta(deltaTop)}`;
+        ui.vsBestEl.dataset.trend =
+          deltaTop <= -0.005 ? 'faster' : deltaTop >= 0.005 ? 'slower' : 'neutral';
+      } else if (personalBest) {
+        const deltaPb = completedRun.time - personalBest.time;
+        ui.vsBestEl.textContent = completedRun.isNewPB
+          ? 'New Daily Personal Best!'
+          : `vs Personal Best: ${formatDelta(deltaPb)}`;
+        ui.vsBestEl.dataset.trend = completedRun.isNewPB ? 'faster' : 'slower';
+      } else {
+        ui.vsBestEl.textContent = 'First completed run today!';
+        ui.vsBestEl.dataset.trend = 'neutral';
+      }
+    }
+
+    // Split breakdown table
+    if (ui.splitBreakdownEl) {
+      ui.splitBreakdownEl.replaceChildren();
+      const refSplits = activeGhost?.splits || personalBest?.splits || [];
+      const rows = [
+        { label: 'CP 1 (750m)', time: completedRun.splits[0], ref: refSplits[0] },
+        { label: 'CP 2 (1500m)', time: completedRun.splits[1], ref: refSplits[1] },
+        { label: 'CP 3 (2250m)', time: completedRun.splits[2], ref: refSplits[2] },
+        { label: 'Finish (3000m)', time: completedRun.time, ref: activeGhost?.time ?? personalBest?.time },
+      ];
+
+      for (const item of rows) {
+        const rowEl = document.createElement('div');
+        rowEl.className = 'split-row';
+
+        const lbl = document.createElement('span');
+        lbl.className = 'split-row-label';
+        lbl.textContent = item.label;
+
+        const tm = document.createElement('span');
+        tm.className = 'split-row-time';
+        tm.textContent = formatTimeMs(item.time);
+
+        const dl = document.createElement('span');
+        dl.className = 'split-row-delta';
+        const delta =
+          typeof item.time === 'number' && typeof item.ref === 'number'
+            ? item.time - item.ref
+            : null;
+        dl.textContent = delta !== null ? formatDelta(delta) : '--';
+        dl.dataset.trend =
+          delta === null ? 'neutral' : delta <= -0.005 ? 'faster' : delta >= 0.005 ? 'slower' : 'neutral';
+
+        rowEl.append(lbl, tm, dl);
+        ui.splitBreakdownEl.appendChild(rowEl);
+      }
+    }
+
+    if (ui.submitFormEl) {
+      ui.submitFormEl.hidden = false;
+    }
+    if (ui.submitStatusEl) {
+      ui.submitStatusEl.textContent = '';
+    }
+    if (ui.nameInputEl && !ui.nameInputEl.value) {
+      ui.nameInputEl.value = loadSavedPlayerName();
+    }
+    if (ui.submitBtnEl) {
+      ui.submitBtnEl.disabled = false;
+      ui.submitBtnEl.textContent = 'Submit Time';
+    }
+  }
+
+  async function refreshLeaderboard({ selectTopGhostIfUnset = false } = {}) {
+    leaderboardEntries = await getLeaderboard(dailyDate);
+    if (selectTopGhostIfUnset && !activeGhost && leaderboardEntries[0]?.ghostPoints?.length > 1) {
+      setActiveGhostFromRun(leaderboardEntries[0], '#1');
+    } else if (selectTopGhostIfUnset && leaderboardEntries[0]?.ghostPoints?.length > 1) {
+      // Automatically race today's Top #1 Firestore ghost when faster than local PB
+      if (!personalBest || leaderboardEntries[0].time <= personalBest.time) {
+        setActiveGhostFromRun(leaderboardEntries[0], '#1');
+      }
+    }
+    renderLeaderboardList();
+    if (completedRun) {
+      renderFinishSummary();
+    }
+  }
+
+  function openLeaderboardModal() {
+    if (!ui.modalEl) return;
+    skier.setPaused(true);
+    ui.onPauseChange?.(true);
+    renderFinishSummary();
+    renderLeaderboardList();
+    ui.modalEl.hidden = false;
+    refreshLeaderboard();
+  }
+
+  // Wire modal buttons & submit form
+  ui.submitFormEl?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!completedRun) return;
+
+    const rawName = ui.nameInputEl?.value?.trim() || 'Alpine Skier';
+    savePlayerName(rawName);
+
+    if (ui.submitBtnEl) {
+      ui.submitBtnEl.disabled = true;
+      ui.submitBtnEl.textContent = 'Submitting...';
+    }
+    if (ui.submitStatusEl) {
+      ui.submitStatusEl.textContent = 'Saving run and ghost replay...';
+    }
+
+    try {
+      await submitRun(
+        dailyDate,
+        rawName,
+        completedRun.time,
+        completedRun.ghostPoints,
+        completedRun.splits,
+      );
+      if (ui.submitStatusEl) {
+        ui.submitStatusEl.textContent = isFirebaseConfigured()
+          ? 'Submitted to today’s global leaderboard!'
+          : 'Saved to today’s local leaderboard!';
+      }
+      if (ui.submitBtnEl) {
+        ui.submitBtnEl.textContent = 'Submitted ✓';
+      }
+      await refreshLeaderboard();
+    } catch {
+      if (ui.submitStatusEl) {
+        ui.submitStatusEl.textContent = 'Could not submit run right now. Please try again.';
+      }
+      if (ui.submitBtnEl) {
+        ui.submitBtnEl.disabled = false;
+        ui.submitBtnEl.textContent = 'Submit Time';
+      }
+    }
+  });
+
+  ui.raceAgainBtnEl?.addEventListener('click', () => {
+    startFreshRun();
+  });
+
+  ui.closeModalBtnEl?.addEventListener('click', () => {
+    closeModal();
+    if (!finishHandled) {
+      skier.setPaused(false);
+      ui.onPauseChange?.(false);
+    }
+  });
+
+  ui.openLeaderboardBtnEl?.addEventListener('click', () => {
+    openLeaderboardModal();
+  });
+
+  // Initial ghost setup: load local PB immediately, then fetch today's Firestore Top #1 ghost
+  setActiveGhostFromPB();
+  refreshLeaderboard({ selectTopGhostIfUnset: true });
+
+  // --------------------------------------------------------------------------
+  // Per-Frame Daily Loop Update
+  // --------------------------------------------------------------------------
+
+  function update(delta, elapsedSec, telemetry) {
+    // Handle quick Restart (R) detected via skier runTime drop
+    if (telemetry.runTime < 0.08 && currentGhostPoints.length > 5) {
+      resetRunState();
+    }
+
+    // Fade split toast after 2.6 seconds
+    if (splitToastTimer > 0) {
+      splitToastTimer -= delta;
+      if (splitToastTimer <= 0 && ui.splitToastEl) {
+        ui.splitToastEl.hidden = true;
+      }
+    }
+
+    // Record ~15 Hz ghost samples while actively racing
+    if (!skier.isPaused() && !finishHandled && telemetry.runTime >= nextSampleTime) {
+      currentGhostPoints.push({
+        t: telemetry.runTime,
+        x: telemetry.x,
+        y: telemetry.y,
+        z: telemetry.z,
+        s: telemetry.speedMs,
+        l: telemetry.lean,
+        h: telemetry.heading,
+      });
+      nextSampleTime = telemetry.runTime + GHOST_SAMPLE_INTERVAL;
+    }
+
+    // Detect crossing each of the 3 checkpoints (-750m, -1500m, -2250m)
+    if (!finishHandled) {
+      for (let i = 0; i < CHECKPOINT_ZS.length; i += 1) {
+        if (currentSplits[i] === null && telemetry.z <= CHECKPOINT_ZS[i]) {
+          currentSplits[i] = telemetry.runTime;
+          renderSplitPills();
+
+          const refSplit = activeGhost?.splits?.[i] ??
+            estimateGhostTimeAtZ(activeGhost?.ghostPoints, CHECKPOINT_ZS[i]);
+          const deltaSplit = typeof refSplit === 'number' ? telemetry.runTime - refSplit : null;
+          showSplitToast(`CP ${i + 1}`, telemetry.runTime, deltaSplit);
+        }
+      }
+    }
+
+    // Update live Cyan Ghost Skier mesh racing alongside player
+    if (activeGhost?.ghostPoints?.length > 1) {
+      const ghostSample = sampleGhostAtTime(activeGhost.ghostPoints, telemetry.runTime);
+      ghostRig.setPose(ghostSample, elapsedSec);
+    } else {
+      ghostRig.setPose(null, elapsedSec);
+    }
+
+    // Compute live "Faster / Slower than best" pace delta at current downhill Z
+    let liveDelta = null;
+    if (activeGhost?.ghostPoints?.length > 1 && telemetry.z < COURSE_START_Z - 15) {
+      const refTimeAtZ = estimateGhostTimeAtZ(activeGhost.ghostPoints, telemetry.z);
+      if (refTimeAtZ !== null) {
+        liveDelta = telemetry.runTime - refTimeAtZ;
+      }
+    }
+
+    // Detect crossing Finish Gate (z <= -3000m)
+    if (!finishHandled && telemetry.finished) {
+      finishHandled = true;
+      currentGhostPoints.push({
+        t: telemetry.runTime,
+        x: telemetry.x,
+        y: telemetry.y,
+        z: telemetry.z,
+        s: telemetry.speedMs,
+        l: telemetry.lean,
+        h: telemetry.heading,
+      });
+
+      const isNewPB = !personalBest || telemetry.runTime < personalBest.time;
+      completedRun = {
+        date: dailyDate,
+        time: telemetry.runTime,
+        splits: [...currentSplits],
+        ghostPoints: currentGhostPoints,
+        maxSpeedMph: telemetry.maxSpeedMph,
+        isNewPB,
+      };
+
+      if (isNewPB) {
+        personalBest = {
+          date: dailyDate,
+          time: completedRun.time,
+          splits: completedRun.splits,
+          ghostPoints: completedRun.ghostPoints,
+          maxSpeedMph: completedRun.maxSpeedMph,
+        };
+        savePersonalBest(dailyDate, personalBest);
+        if (!activeGhost || completedRun.time < activeGhost.time) {
+          setActiveGhostFromPB();
+        }
+      }
+
+      openLeaderboardModal();
+    }
+
+    return {
+      dailyDate,
+      liveDelta,
+      splits: currentSplits,
+      activeGhostLabel: activeGhost?.label || null,
+      finished: finishHandled,
+    };
+  }
+
+  return {
+    dailyDate,
+    update,
+    resetRun: startFreshRun,
+    openLeaderboard: openLeaderboardModal,
+    closeLeaderboard: closeModal,
+    dispose() {
+      courseVisuals.dispose();
+      ghostRig.dispose();
+    },
+  };
+}

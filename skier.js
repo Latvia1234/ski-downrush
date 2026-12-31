@@ -7,8 +7,8 @@ import {
 } from './terrain.js';
 
 const GRAVITY = 28.0;
-const START_Z = 10;
-const FINISH_Z = -1460;
+const START_Z = 0;
+const FINISH_Z = -3000;
 const SUMMIT_ALTITUDE = 2450;
 
 // ============================================================================
@@ -1199,9 +1199,9 @@ export function createSkier(camera, controls) {
       finishTime = runTime;
     }
 
-    // Loop gracefully back to summit if skier skis past the end of the mountain mesh
-    if (pos.z < FINISH_Z - 75) {
-      reset();
+    // Gently coast to a stop in the finish runoff apron rather than auto-restarting
+    if (finished && pos.z < FINISH_Z - 45) {
+      vel.multiplyScalar(Math.exp(-dt * 4.5));
     }
 
     // Smooth normal for clean visual tilt without micro-jitter
@@ -1229,7 +1229,15 @@ export function createSkier(camera, controls) {
 
     return {
       focusPoint,
+      x: pos.x,
+      y: pos.y,
+      z: pos.z,
+      heading,
+      lean: rig.leanPivot.rotation.z,
+      pitch: rig.slopePivot.rotation.x,
+      speedMs: speed,
       speedKmh: Math.round(speed * 3.6),
+      speedMph: Math.round(speed * 2.23694),
       altitudeMeters: Math.round(SUMMIT_ALTITUDE + pos.y),
       distanceMeters: Math.round(distanceRun),
       slopeDegrees: getTerrainSlopeDegrees(pos.x, pos.z),
@@ -1240,6 +1248,7 @@ export function createSkier(camera, controls) {
       tucking: grounded && tuckAmount > 0.55,
       finished,
       maxSpeedKmh: Math.round(maxSpeedKmh),
+      maxSpeedMph: Math.round(maxSpeedKmh * 0.621371),
     };
   }
 
@@ -1251,6 +1260,10 @@ export function createSkier(camera, controls) {
     reset,
     togglePause() {
       paused = !paused;
+      return paused;
+    },
+    setPaused(value) {
+      paused = Boolean(value);
       return paused;
     },
     isPaused() {

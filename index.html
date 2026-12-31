@@ -35,7 +35,8 @@
         aria-label="3D alpine mountain ski course"
       ></canvas>
 
-      <header class="hud-top" aria-label="Daily course telemetry">
+      <!-- Minimal Top-Corner Telemetry HUD -->
+      <header class="hud-top" aria-label="Daily time-trial telemetry">
         <div class="hud-card hud-brand">
           <div class="brand-row">
             <h1 class="brand-title">SKI DOWNRUSH</h1>
@@ -43,29 +44,54 @@
               ----/--/--
             </span>
           </div>
+          <p id="ghost-badge" class="ghost-subtitle">Ghost: First Daily Run</p>
           <p id="mode-label" class="brand-subtitle">Daily Time-Trial &bull; Carving</p>
         </div>
 
-        <dl class="hud-metrics" aria-label="Live skier telemetry">
-          <div class="hud-card metric">
-            <dt>Speed</dt>
-            <dd id="hud-speed">0 km/h</dd>
+        <div class="hud-right-stack">
+          <dl class="hud-metrics" aria-label="Live time and speed">
+            <div class="hud-card metric metric--time">
+              <dt>Time</dt>
+              <dd id="hud-time">0.000s</dd>
+            </div>
+            <div class="hud-card metric">
+              <dt>Speed</dt>
+              <dd id="hud-speed">0 mph</dd>
+            </div>
+            <div class="hud-card metric metric--pace">
+              <dt>vs Best</dt>
+              <dd id="hud-pace" data-trend="neutral">Setting Pace</dd>
+            </div>
+          </dl>
+
+          <div class="hud-card splits-strip" aria-label="Checkpoint splits">
+            <span class="split-chip">
+              <span class="split-label">CP1</span>
+              <span id="split-0" class="split-val" data-crossed="false">--.---s</span>
+            </span>
+            <span class="split-chip">
+              <span class="split-label">CP2</span>
+              <span id="split-1" class="split-val" data-crossed="false">--.---s</span>
+            </span>
+            <span class="split-chip">
+              <span class="split-label">CP3</span>
+              <span id="split-2" class="split-val" data-crossed="false">--.---s</span>
+            </span>
+            <span class="split-chip">
+              <span class="split-label">DIST</span>
+              <span id="hud-progress" class="split-val">0%</span>
+            </span>
           </div>
-          <div class="hud-card metric">
-            <dt>Time</dt>
-            <dd id="hud-time">00.00s</dd>
-          </div>
-          <div class="hud-card metric">
-            <dt>Slope</dt>
-            <dd id="hud-slope">0.0&deg;</dd>
-          </div>
-          <div class="hud-card metric">
-            <dt>Course</dt>
-            <dd id="hud-progress">0%</dd>
-          </div>
-        </dl>
+        </div>
       </header>
 
+      <!-- Floating Checkpoint Split Banner -->
+      <div id="split-toast" class="hud-card split-toast" hidden role="status" aria-live="polite">
+        <span id="split-toast-title" class="split-toast-title">CP 1</span>
+        <span id="split-toast-delta" class="split-toast-delta" data-trend="neutral">Even Pace</span>
+      </div>
+
+      <!-- Compact Bottom Control Dock -->
       <nav class="hud-bottom" aria-label="Run controls">
         <div class="hud-card control-dock">
           <button id="btn-pause" type="button" class="ctrl-btn ctrl-btn--primary" aria-pressed="false">
@@ -74,12 +100,82 @@
           <button id="btn-reset" type="button" class="ctrl-btn">
             Restart (R)
           </button>
+          <button id="btn-leaderboard" type="button" class="ctrl-btn">
+            Top 10
+          </button>
           <span class="controls-hint" aria-label="Touch and keyboard controls">
             <span class="hint-desktop">A/D Steer &bull; S Brake &bull; Space Jump</span>
             <span class="hint-touch">Left: Steer &bull; Right Tap: Jump &bull; Hold/Down: Brake</span>
           </span>
         </div>
       </nav>
+
+      <!-- End-of-Run & Daily Top 10 Leaderboard Pop-up Panel -->
+      <section
+        id="finish-modal"
+        class="modal-backdrop"
+        hidden
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="modal-heading"
+      >
+        <div class="hud-card modal-panel">
+          <header class="modal-header">
+            <div>
+              <h2 id="modal-heading" class="modal-title">Daily Alpine Leaderboard</h2>
+              <p id="lb-source-note" class="modal-subtitle">Top 10 times for today</p>
+            </div>
+            <button id="btn-close-modal" type="button" class="modal-close-btn" aria-label="Close panel">
+              &times;
+            </button>
+          </header>
+
+          <!-- Finish Summary (visible after crossing z = -3000m) -->
+          <div id="finish-summary" class="finish-summary" hidden>
+            <div class="finish-hero">
+              <div>
+                <span class="finish-kicker">Final Time</span>
+                <div class="finish-time-row">
+                  <strong id="final-time" class="final-time">0.000s</strong>
+                  <span id="pb-badge" class="pb-badge" hidden>NEW PB</span>
+                </div>
+              </div>
+              <p id="finish-vs-best" class="finish-delta" data-trend="neutral"></p>
+            </div>
+
+            <div id="split-breakdown" class="split-breakdown" aria-label="Checkpoint split breakdown"></div>
+
+            <form id="submit-run-form" class="submit-form">
+              <label for="player-name-input" class="sr-only">Leaderboard Name</label>
+              <input
+                id="player-name-input"
+                type="text"
+                class="name-input"
+                maxlength="24"
+                placeholder="Enter your skier name..."
+                autocomplete="username"
+                required
+              />
+              <button id="btn-submit-run" type="submit" class="ctrl-btn ctrl-btn--primary">
+                Submit Time
+              </button>
+            </form>
+            <p id="submit-status" class="submit-status" role="status" aria-live="polite"></p>
+          </div>
+
+          <!-- Top 10 Daily Leaderboard List -->
+          <div class="lb-section">
+            <h3 class="lb-heading">Today&rsquo;s Top 10 Ghosts</h3>
+            <ol id="leaderboard-list" class="lb-list"></ol>
+          </div>
+
+          <footer class="modal-footer">
+            <button id="btn-race-again" type="button" class="ctrl-btn ctrl-btn--primary">
+              Race Again (R)
+            </button>
+          </footer>
+        </div>
+      </section>
 
       <section
         id="webgl-fallback"

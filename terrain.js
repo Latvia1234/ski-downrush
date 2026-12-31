@@ -58,9 +58,9 @@ const GRAD_Y = new Float32Array(256);
 // Daily course curve parameters derived deterministically from today's seed
 const COURSE_PARAMS = Object.freeze({
   startZ: 70,
-  endZ: -1620,
-  glideStartZ: 10,
-  glideEndZ: -1480,
+  endZ: -3160,
+  glideStartZ: 0,
+  glideEndZ: -3000,
   halfWidth: 260,
   summitAltitude: 2450,
   phaseA: prng() * Math.PI * 2,
@@ -444,8 +444,8 @@ function createAlpineSnowMaterial(sunDirection) {
  * Generates the massive winding downhill alpine mountain mesh for today's date.
  */
 export function createTerrain(sunDirection) {
-  const segX = 176;
-  const segZ = 520;
+  const segX = 168;
+  const segZ = 720;
   const cols = segX + 1;
   const rows = segZ + 1;
   const vertexCount = cols * rows;
