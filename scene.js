@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
+import { createForest } from './trees.js';
 
 const FOG_COLOR = 0xc6d8eb;
 const FOG_DENSITY = 0.00175;
@@ -137,7 +138,11 @@ export function createScene(canvas) {
     camera.updateProjectionMatrix();
   }
 
+  const forest = createForest(sunDirection);
+  scene.add(forest.group);
+
   function dispose() {
+    forest.dispose();
     envRenderTarget.dispose();
     sky.geometry.dispose();
     sky.material.dispose();
@@ -154,6 +159,7 @@ export function createScene(canvas) {
     hemiLight,
     sunDirection,
     sky,
+    forest,
     updateSunTarget,
     resize,
     dispose,

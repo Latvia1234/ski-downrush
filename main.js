@@ -46,8 +46,16 @@ function init() {
     return;
   }
 
-  const { renderer, scene, camera, sunDirection, updateSunTarget, resize, dispose: disposeScene } =
-    sceneContext;
+  const {
+    renderer,
+    scene,
+    camera,
+    sunDirection,
+    forest,
+    updateSunTarget,
+    resize,
+    dispose: disposeScene,
+  } = sceneContext;
 
   const terrain = createTerrain(sunDirection);
   scene.add(terrain.mesh);
@@ -124,6 +132,7 @@ function init() {
 
     const telemetry = cameraController.update(delta);
     updateSunTarget(telemetry.focusPoint);
+    forest.update(now * 0.001);
 
     renderer.render(scene, camera);
 
