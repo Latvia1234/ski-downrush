@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { createForest } from './trees.js';
+import { createControls } from './controls.js';
+import { createSkier } from './skier.js';
 
 const FOG_COLOR = 0xc6d8eb;
 const FOG_DENSITY = 0.00175;
@@ -141,7 +143,19 @@ export function createScene(canvas) {
   const forest = createForest(sunDirection);
   scene.add(forest.group);
 
+  let skier;
+  const controls = createControls(canvas, {
+    onRestart: () => {
+      skier?.reset();
+    },
+  });
+
+  skier = createSkier(camera, controls);
+  scene.add(skier.group);
+
   function dispose() {
+    controls.dispose();
+    skier.dispose();
     forest.dispose();
     envRenderTarget.dispose();
     sky.geometry.dispose();
@@ -160,6 +174,8 @@ export function createScene(canvas) {
     sunDirection,
     sky,
     forest,
+    controls,
+    skier,
     updateSunTarget,
     resize,
     dispose,

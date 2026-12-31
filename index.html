@@ -43,17 +43,17 @@
               ----/--/--
             </span>
           </div>
-          <p id="mode-label" class="brand-subtitle">Daily Course &bull; Inspection Glide</p>
+          <p id="mode-label" class="brand-subtitle">Daily Time-Trial &bull; Carving</p>
         </div>
 
-        <dl class="hud-metrics" aria-label="Live slope measurements">
+        <dl class="hud-metrics" aria-label="Live skier telemetry">
           <div class="hud-card metric">
-            <dt>Altitude</dt>
-            <dd id="hud-altitude">0 m</dd>
+            <dt>Speed</dt>
+            <dd id="hud-speed">0 km/h</dd>
           </div>
           <div class="hud-card metric">
-            <dt>Run</dt>
-            <dd id="hud-distance">0 m</dd>
+            <dt>Time</dt>
+            <dd id="hud-time">00.00s</dd>
           </div>
           <div class="hud-card metric">
             <dt>Slope</dt>
@@ -66,20 +66,18 @@
         </dl>
       </header>
 
-      <nav class="hud-bottom" aria-label="Camera inspection controls">
+      <nav class="hud-bottom" aria-label="Run controls">
         <div class="hud-card control-dock">
           <button id="btn-pause" type="button" class="ctrl-btn ctrl-btn--primary" aria-pressed="false">
             Pause
           </button>
-          <button id="btn-speed" type="button" class="ctrl-btn">
-            Speed: Slow
-          </button>
-          <button id="btn-view" type="button" class="ctrl-btn">
-            View: Slope
-          </button>
           <button id="btn-reset" type="button" class="ctrl-btn">
-            Summit
+            Restart (R)
           </button>
+          <span class="controls-hint" aria-label="Touch and keyboard controls">
+            <span class="hint-desktop">A/D Steer &bull; S Brake &bull; Space Jump</span>
+            <span class="hint-touch">Left: Steer &bull; Right Tap: Jump &bull; Hold/Down: Brake</span>
+          </span>
         </div>
       </nav>
 
