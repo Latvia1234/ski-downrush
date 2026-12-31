@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#0b1d33" />
+    <meta
+      name="description"
+      content="Ski Downrush — a 3D Three.js alpine skiing game built with a security-first static web architecture."
+    />
+    <title>Ski Downrush</title>
+    <link rel="stylesheet" href="/src/styles/main.css" />
+  </head>
+  <body>
+    <main id="app" class="game-shell">
+      <canvas
+        id="game-canvas"
+        class="game-canvas"
+        aria-label="Ski Downrush 3D alpine slope"
+      ></canvas>
+
+      <header class="hud-bar" aria-label="Game telemetry">
+        <div class="hud-brand">
+          <h1 id="app-title" class="hud-title">Ski Downrush</h1>
+          <span id="status-badge" class="status-badge" role="status" aria-live="polite">
+            Ready
+          </span>
+        </div>
+
+        <dl class="hud-metrics">
+          <div class="metric-card">
+            <dt>Speed</dt>
+            <dd id="metric-speed">0 km/h</dd>
+          </div>
+          <div class="metric-card">
+            <dt>Distance</dt>
+            <dd id="metric-distance">0 m</dd>
+          </div>
+          <div class="metric-card">
+            <dt>Gates</dt>
+            <dd id="metric-gates">0</dd>
+          </div>
+        </dl>
+
+        <div class="hud-actions">
+          <button id="toggle-pause-btn" type="button" class="hud-button">
+            Pause
+          </button>
+          <button id="restart-btn" type="button" class="hud-button hud-button--secondary">
+            Restart
+          </button>
+        </div>
+      </header>
+
+      <footer class="hud-controls" aria-label="Controls hint">
+        <p>Steer: <kbd>A</kbd>/<kbd>D</kbd>, <kbd>&larr;</kbd>/<kbd>&rarr;</kbd>, or drag &bull; Pause: <kbd>Space</kbd> &bull; Reset: <kbd>R</kbd></p>
+      </footer>
+
+      <section
+        id="fallback-panel"
+        class="fallback-panel"
+        hidden
+        role="alert"
+        aria-live="assertive"
+      >
+        <h2 id="fallback-heading">Unable to start 3D slope</h2>
+        <p id="fallback-message"></p>
+      </section>
+    </main>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

@@ -1,0 +1,50 @@
+# ==============================================================================
+# Strict Security-First .gitignore
+# ==============================================================================
+
+# Environment variables and local configuration overrides
+.env
+.env.*
+!.env.example
+*.local
+
+# Firebase Admin SDK & cloud service account credentials
+serviceAccountKey.json
+*-firebase-adminsdk-*.json
+*firebase-adminsdk*.json
+google-services.json
+GoogleService-Info.plist
+credentials.json
+secrets/
+
+# Cryptographic private keys, certificates, and keystores
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+
+# Dependencies and build outputs
+node_modules/
+dist/
+build/
+.wrangler/
+.firebase/
+coverage/
+
+# OS and editor metadata
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+firebase-debug.log*
+firestore-debug.log*
+.vscode/
+.idea/
