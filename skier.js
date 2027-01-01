@@ -466,108 +466,225 @@ function createBentRacingPole(side, materials) {
 }
 
 /**
+ * Adds sun-angle directional reflection & alpine sky/snow shadow-side bounce
+ * so the skier's suit, helmet, boots, and skis visibly catch sunlight based on
+ * where the sun hits the body as the racer carves and tucks.
+ */
+function applySunBodyReflection(
+  material,
+  sunDirection,
+  {
+    cacheKey = 'skier-sun-refl',
+    rimStrength = 0.42,
+    specStrength = 0.34,
+    specPower = 26.0,
+    bounceStrength = 0.24,
+  } = {},
+) {
+  const normSun = sunDirection.clone().normalize();
+  material.customProgramCacheKey = () => cacheKey;
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uBodySunDir = { value: normSun };
+    shader.uniforms.uBodyRimStrength = { value: rimStrength };
+    shader.uniforms.uBodySpecStrength = { value: specStrength };
+    shader.uniforms.uBodySpecPower = { value: specPower };
+    shader.uniforms.uBodyBounceStrength = { value: bounceStrength };
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vSkierWorldPos;
+        varying vec3 vSkierWorldNormal;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vec4 skWorldPos = modelMatrix * vec4(transformed, 1.0);
+        vSkierWorldPos = skWorldPos.xyz;
+        vSkierWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uBodySunDir;
+        uniform float uBodyRimStrength;
+        uniform float uBodySpecStrength;
+        uniform float uBodySpecPower;
+        uniform float uBodyBounceStrength;
+        varying vec3 vSkierWorldPos;
+        varying vec3 vSkierWorldNormal;`,
+      )
+      .replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        vec3 skN = normalize(vSkierWorldNormal);
+        vec3 skV = normalize(cameraPosition - vSkierWorldPos);
+        vec3 skL = normalize(uBodySunDir);
+        float skSunFace = smoothstep(-0.08, 0.72, dot(skN, skL));
+        float skFresnel = pow(1.0 - max(dot(skN, skV), 0.0), 2.4);
+        vec3 skH = normalize(skL + skV);
+        float skSpec = pow(max(dot(skN, skH), 0.0), uBodySpecPower) * skSunFace;
+
+        // Warm golden sun reflection gliding across sun-facing shoulders, suit & gear
+        reflectedLight.directSpecular +=
+          vec3(1.22, 1.06, 0.84) * (skFresnel * skSunFace * uBodyRimStrength + skSpec * uBodySpecStrength);
+
+        // Cool icy-blue sky & snow bounce reflection on the shadowed side of the body
+        float skShadowRim = (1.0 - skSunFace) * skFresnel;
+        reflectedLight.indirectSpecular += vec3(0.50, 0.74, 1.12) * skShadowRim * uBodyBounceStrength;`,
+      );
+  };
+  return material;
+}
+
+/**
  * Builds the complete sculpted human-silhouette downhill ski racer rig.
  */
-function buildSkierRig() {
+function buildSkierRig(sunDirection) {
   const textures = createSkierTextures();
 
   const materials = {
-    suit: new THREE.MeshStandardMaterial({
-      map: textures.suitMap,
-      normalMap: textures.suitNormal,
-      normalScale: new THREE.Vector2(0.95, 0.95),
-      roughnessMap: textures.suitRough,
-      roughness: 0.76,
-      metalness: 0.02,
-      envMapIntensity: 0.55,
-    }),
-    pants: new THREE.MeshStandardMaterial({
-      map: textures.pantsMap,
-      normalMap: textures.suitNormal,
-      normalScale: new THREE.Vector2(1.05, 1.05),
-      roughnessMap: textures.suitRough,
-      roughness: 0.78,
-      metalness: 0.02,
-      envMapIntensity: 0.48,
-    }),
+    suit: applySunBodyReflection(
+      new THREE.MeshPhysicalMaterial({
+        map: textures.suitMap,
+        normalMap: textures.suitNormal,
+        normalScale: new THREE.Vector2(0.95, 0.95),
+        roughnessMap: textures.suitRough,
+        roughness: 0.66,
+        metalness: 0.04,
+        sheen: 0.68,
+        sheenRoughness: 0.34,
+        sheenColor: new THREE.Color(0xffe6c2),
+        clearcoat: 0.24,
+        clearcoatRoughness: 0.42,
+        envMapIntensity: 0.95,
+      }),
+      sunDirection,
+      { cacheKey: 'skier-suit', rimStrength: 0.56, specStrength: 0.42, specPower: 22.0, bounceStrength: 0.26 },
+    ),
+    pants: applySunBodyReflection(
+      new THREE.MeshPhysicalMaterial({
+        map: textures.pantsMap,
+        normalMap: textures.suitNormal,
+        normalScale: new THREE.Vector2(1.05, 1.05),
+        roughnessMap: textures.suitRough,
+        roughness: 0.70,
+        metalness: 0.04,
+        sheen: 0.58,
+        sheenRoughness: 0.38,
+        sheenColor: new THREE.Color(0xffdfba),
+        clearcoat: 0.18,
+        clearcoatRoughness: 0.48,
+        envMapIntensity: 0.82,
+      }),
+      sunDirection,
+      { cacheKey: 'skier-pants', rimStrength: 0.46, specStrength: 0.32, specPower: 20.0, bounceStrength: 0.24 },
+    ),
     gaiter: new THREE.MeshStandardMaterial({
       color: 0x141b26,
       normalMap: textures.suitNormal,
       normalScale: new THREE.Vector2(1.3, 1.3),
-      roughness: 0.88,
+      roughness: 0.86,
       metalness: 0.0,
     }),
-    boot: new THREE.MeshPhysicalMaterial({
-      color: 0x128ee0,
-      roughness: 0.22,
-      metalness: 0.08,
-      clearcoat: 0.72,
-      clearcoatRoughness: 0.16,
-      envMapIntensity: 1.05,
-    }),
+    boot: applySunBodyReflection(
+      new THREE.MeshPhysicalMaterial({
+        color: 0x128ee0,
+        roughness: 0.18,
+        metalness: 0.10,
+        clearcoat: 0.85,
+        clearcoatRoughness: 0.14,
+        envMapIntensity: 1.25,
+      }),
+      sunDirection,
+      { cacheKey: 'skier-boot', rimStrength: 0.52, specStrength: 0.55, specPower: 42.0, bounceStrength: 0.28 },
+    ),
     bindingDark: new THREE.MeshStandardMaterial({
       color: 0x131922,
-      roughness: 0.44,
-      metalness: 0.32,
+      roughness: 0.42,
+      metalness: 0.34,
     }),
-    skiTop: new THREE.MeshPhysicalMaterial({
-      map: textures.skiMap,
-      roughness: 0.12,
-      metalness: 0.14,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.08,
-      envMapIntensity: 1.35,
-    }),
+    skiTop: applySunBodyReflection(
+      new THREE.MeshPhysicalMaterial({
+        map: textures.skiMap,
+        roughness: 0.10,
+        metalness: 0.16,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.07,
+        envMapIntensity: 1.5,
+      }),
+      sunDirection,
+      { cacheKey: 'skier-ski', rimStrength: 0.48, specStrength: 0.65, specPower: 56.0, bounceStrength: 0.30 },
+    ),
     steelEdge: new THREE.MeshStandardMaterial({
       color: 0xe6eef7,
       roughness: 0.14,
       metalness: 0.96,
-      envMapIntensity: 1.45,
+      envMapIntensity: 1.5,
     }),
-    accent: new THREE.MeshPhysicalMaterial({
-      color: 0xffbf36,
-      roughness: 0.24,
-      metalness: 0.12,
-      clearcoat: 0.7,
-    }),
-    helmet: new THREE.MeshPhysicalMaterial({
-      color: 0x0f1928,
-      roughness: 0.11,
-      metalness: 0.16,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.07,
-      envMapIntensity: 1.45,
-    }),
+    accent: applySunBodyReflection(
+      new THREE.MeshPhysicalMaterial({
+        color: 0xffbf36,
+        roughness: 0.22,
+        metalness: 0.14,
+        clearcoat: 0.78,
+        envMapIntensity: 1.15,
+      }),
+      sunDirection,
+      { cacheKey: 'skier-accent', rimStrength: 0.42, specStrength: 0.45, specPower: 38.0, bounceStrength: 0.20 },
+    ),
+    helmet: applySunBodyReflection(
+      new THREE.MeshPhysicalMaterial({
+        color: 0x0f1928,
+        roughness: 0.09,
+        metalness: 0.18,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.06,
+        envMapIntensity: 1.65,
+      }),
+      sunDirection,
+      { cacheKey: 'skier-helmet', rimStrength: 0.64, specStrength: 0.78, specPower: 64.0, bounceStrength: 0.34 },
+    ),
     // Iridescent chrome/amber reflective ski goggles reflecting the real moving sky PMREM
     goggles: new THREE.MeshPhysicalMaterial({
       color: 0xffa024,
-      roughness: 0.08,
-      metalness: 0.94,
+      roughness: 0.07,
+      metalness: 0.95,
       clearcoat: 1.0,
       clearcoatRoughness: 0.04,
       iridescence: 1.0,
       iridescenceIOR: 1.52,
       iridescenceThicknessRange: [180, 420],
       emissive: 0x2d1200,
-      emissiveIntensity: 0.16,
-      envMapIntensity: 1.75,
+      emissiveIntensity: 0.18,
+      envMapIntensity: 1.9,
     }),
-    armor: new THREE.MeshStandardMaterial({
-      color: 0x1c2534,
-      roughness: 0.38,
-      metalness: 0.22,
-    }),
+    armor: applySunBodyReflection(
+      new THREE.MeshPhysicalMaterial({
+        color: 0x1c2534,
+        roughness: 0.32,
+        metalness: 0.26,
+        clearcoat: 0.55,
+        clearcoatRoughness: 0.24,
+        envMapIntensity: 1.05,
+      }),
+      sunDirection,
+      { cacheKey: 'skier-armor', rimStrength: 0.48, specStrength: 0.48, specPower: 36.0, bounceStrength: 0.24 },
+    ),
     glove: new THREE.MeshStandardMaterial({
       color: 0x181f29,
       normalMap: textures.suitNormal,
-      roughness: 0.62,
-      metalness: 0.06,
+      roughness: 0.58,
+      metalness: 0.08,
     }),
     metal: new THREE.MeshStandardMaterial({
       color: 0xd6e1ee,
-      roughness: 0.22,
-      metalness: 0.90,
-      envMapIntensity: 1.3,
+      roughness: 0.20,
+      metalness: 0.92,
+      envMapIntensity: 1.4,
     }),
   };
 
@@ -1023,6 +1140,12 @@ function buildSkierRig() {
 
   const armL = buildArm(-1);
   const armR = buildArm(1);
+
+  root.traverse((node) => {
+    if (node.isMesh && node.castShadow) {
+      node.receiveShadow = true;
+    }
+  });
 
   function dispose() {
     root.traverse((node) => {
@@ -1496,18 +1619,94 @@ function createSnowSpray(maxParticles = 720) {
 }
 
 // ============================================================================
-// 5. Skier Physics, Dynamic IK-Style Posture & Kinematics Export
+// 5. Grounded Ski Contact Shadow (Soft AO Cushion Under Both Skis)
+// ============================================================================
+
+function createSkierContactShadow() {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    // Elongated soft blue-slate shadow hugging both skis & boot stance
+    const grad = ctx.createRadialGradient(size * 0.5, size * 0.52, 4, size * 0.5, size * 0.5, size * 0.48);
+    grad.addColorStop(0.0, 'rgba(18, 34, 62, 0.58)');
+    grad.addColorStop(0.38, 'rgba(22, 42, 76, 0.36)');
+    grad.addColorStop(0.72, 'rgba(30, 52, 88, 0.12)');
+    grad.addColorStop(1.0, 'rgba(30, 52, 88, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+
+  const geometry = new THREE.PlaneGeometry(1.55, 2.35);
+  geometry.rotateX(-Math.PI * 0.5);
+
+  const material = new THREE.MeshBasicMaterial({
+    map: tex,
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.renderOrder = 1;
+  mesh.frustumCulled = false;
+
+  const upVec = new THREE.Vector3(0, 1, 0);
+  const alignQuat = new THREE.Quaternion();
+  const yawQuat = new THREE.Quaternion();
+
+  function update(skierPos, terrainNormal, headingAngle, groundY) {
+    const clearance = Math.max(0, skierPos.y - groundY);
+    const fade = THREE.MathUtils.clamp(1.0 - clearance / 3.4, 0, 1);
+    material.opacity = 0.76 * fade * fade;
+    const spread = 1.0 + clearance * 0.22;
+    mesh.scale.set(spread, 1, spread);
+    mesh.position.set(
+      skierPos.x + terrainNormal.x * 0.036,
+      groundY + terrainNormal.y * 0.036,
+      skierPos.z + terrainNormal.z * 0.036,
+    );
+    alignQuat.setFromUnitVectors(upVec, terrainNormal);
+    yawQuat.setFromAxisAngle(upVec, headingAngle);
+    mesh.quaternion.copy(alignQuat).multiply(yawQuat);
+  }
+
+  function dispose() {
+    geometry.dispose();
+    material.dispose();
+    tex.dispose();
+  }
+
+  return { mesh, update, dispose };
+}
+
+// ============================================================================
+// 6. Skier Physics, Dynamic IK-Style Posture & Kinematics Export
 //    (Gameplay physics, controls, jumping & telemetry preserved identically)
 // ============================================================================
 
-export function createSkier(camera, controls) {
-  const rig = buildSkierRig();
+export function createSkier(
+  camera,
+  controls,
+  sunDirection = new THREE.Vector3(-0.7, 0.4, -0.5).normalize(),
+) {
+  const rig = buildSkierRig(sunDirection);
   const trails = createDualSkiTrails();
   const spray = createSnowSpray(720);
+  const contactShadow = createSkierContactShadow();
 
   const group = new THREE.Group();
   group.name = 'SkierSystem';
-  group.add(rig.root, trails.group, spray.points);
+  group.add(rig.root, contactShadow.mesh, trails.group, spray.points);
 
   const pos = new THREE.Vector3();
   const vel = new THREE.Vector3();
@@ -1576,6 +1775,7 @@ export function createSkier(camera, controls) {
     spray.clear();
     controls?.reset();
 
+    focusPoint.set(pos.x + fwd.x * 8, pos.y, pos.z + fwd.z * 8);
     updateRigPose(0.016, 0, 0, 11.5);
   }
 
@@ -1586,6 +1786,7 @@ export function createSkier(camera, controls) {
   function updateRigPose(dt, steerInput, brakeInput, speed) {
     rig.root.position.copy(pos);
     rig.root.rotation.set(0, heading, 0);
+    contactShadow.update(pos, smoothNormal, heading, getTerrainHeight(pos.x, pos.z));
 
     const pitchSin = THREE.MathUtils.clamp(
       -(smoothNormal.x * fwd.x + smoothNormal.z * fwd.z),
@@ -1887,7 +2088,7 @@ export function createSkier(camera, controls) {
     spray.update(dt, pos, fwd, right, vel, grounded, speed, carveAngle, brakeInput);
 
     // Shadow frustum focus centered tightly around the skier for razor-sharp shadows under skis & body
-    focusPoint.set(pos.x + fwd.x * 10, pos.y, pos.z + fwd.z * 10);
+    focusPoint.set(pos.x + fwd.x * 8, pos.y, pos.z + fwd.z * 8);
 
     return buildTelemetry(speed);
   }
@@ -1954,6 +2155,7 @@ export function createSkier(camera, controls) {
     },
     dispose() {
       rig.dispose();
+      contactShadow.dispose();
       trails.dispose();
       spray.dispose();
     },

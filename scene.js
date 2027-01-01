@@ -9,24 +9,26 @@ import { createForest } from './trees.js';
 import { createControls } from './controls.js';
 import { createSkier } from './skier.js';
 
-// Cinematic Winter Palette & Exact Lighting Specification
-const FOG_COLOR = 0xbfd5ec;
-const FOG_DENSITY = 0.00165;
-const SUN_COLOR = 0xffebd2;
-const SUN_INTENSITY = 2.8;
-const HEMI_SKY_COLOR = 0x8fb8ff;
-const HEMI_GROUND_COLOR = 0x3b4f73;
-const HEMI_INTENSITY = 1.1;
+// Cinematic Winter Palette & High-Contrast Alpine Lighting
+const FOG_COLOR = 0xc2d8ef;
+const FOG_DENSITY = 0.00225;
+const SUN_COLOR = 0xffe6c2;
+const SUN_INTENSITY = 2.75;
+const HEMI_SKY_COLOR = 0x8bb4ff;
+const HEMI_GROUND_COLOR = 0x26385c;
+const HEMI_INTENSITY = 0.72;
 
-// Crisp low-angle golden sun raking across skis, snow ripples, and mountain flanks
-const SUN_ELEVATION_DEG = 16.0;
-const SUN_AZIMUTH_DEG = -54;
+// Raking golden alpine sun down the open valley: clears ridges, lights snow/tree layers & casts crisp shadows
+const SUN_ELEVATION_DEG = 25.0;
+const SUN_AZIMUTH_DEG = -142;
 
-// Close-up third-person chase camera framing constants
-const CAM_REST_FOV = 58;
-const CAM_MAX_FOV = 72;
-const CAM_DIST_BACK = 3.2;
-const CAM_HEIGHT_ABOVE_SKIS = 1.55;
+// Default close-up third-person chase camera settings (adjustable live in Settings)
+export const DEFAULT_CAMERA_CONFIG = Object.freeze({
+  distBack: 3.2,
+  heightAbove: 1.55,
+  lookOffsetY: 0.08,
+  baseFov: 58,
+});
 
 function computeSunDirection(elevationDeg, azimuthDeg) {
   const phi = THREE.MathUtils.degToRad(90 - elevationDeg);
@@ -262,6 +264,8 @@ function createSnowFlurries(timeUniform) {
  * speed FOV widening (58° at rest -> 72° at top speed).
  */
 function createCloseUpChaseCamera(camera) {
+  const config = { ...DEFAULT_CAMERA_CONFIG };
+
   const camPos = new THREE.Vector3();
   const camVel = new THREE.Vector3();
   const camTarget = new THREE.Vector3();
@@ -272,7 +276,7 @@ function createCloseUpChaseCamera(camera) {
   const camUp = new THREE.Vector3(0, 1, 0);
   const worldUp = new THREE.Vector3(0, 1, 0);
 
-  let currentFov = CAM_REST_FOV;
+  let currentFov = config.baseFov;
   let currentRoll = 0;
   let initialized = false;
 
@@ -285,21 +289,30 @@ function createCloseUpChaseCamera(camera) {
   }
 
   function snap(t) {
+    if (!t) return;
     const dir = computeTrackDir(t);
     camPos.set(
-      t.x - dir.x * CAM_DIST_BACK,
-      t.y + CAM_HEIGHT_ABOVE_SKIS,
-      t.z - dir.z * CAM_DIST_BACK,
+      t.x - dir.x * config.distBack,
+      t.y + config.heightAbove,
+      t.z - dir.z * config.distBack,
     );
+    const groundY = getTerrainHeight(camPos.x, camPos.z);
+    if (camPos.y < groundY + 0.72) {
+      camPos.y = groundY + 0.72;
+    }
     camVel.set(0, 0, 0);
 
     const lookAhead = 7.2;
     const lookX = t.x + dir.x * lookAhead;
     const lookZ = t.z + dir.z * lookAhead;
     const lookGroundY = getTerrainHeight(lookX, lookZ);
-    camTarget.set(lookX, THREE.MathUtils.lerp(t.shoulderY, lookGroundY + 1.15, 0.35), lookZ);
+    camTarget.set(
+      lookX,
+      THREE.MathUtils.lerp(t.shoulderY + config.lookOffsetY, lookGroundY + 1.05 + config.lookOffsetY, 0.28),
+      lookZ,
+    );
 
-    currentFov = CAM_REST_FOV;
+    currentFov = config.baseFov;
     currentRoll = 0;
     camera.fov = currentFov;
     camera.up.copy(worldUp);
@@ -309,7 +322,29 @@ function createCloseUpChaseCamera(camera) {
     initialized = true;
   }
 
-  function update(rawDelta, t) {
+  function setConfig(partial, liveTelemetry) {
+    if (typeof partial.distBack === 'number') {
+      config.distBack = THREE.MathUtils.clamp(partial.distBack, 2.2, 7.5);
+    }
+    if (typeof partial.heightAbove === 'number') {
+      config.heightAbove = THREE.MathUtils.clamp(partial.heightAbove, 1.0, 3.6);
+    }
+    if (typeof partial.lookOffsetY === 'number') {
+      config.lookOffsetY = THREE.MathUtils.clamp(partial.lookOffsetY, -0.45, 0.75);
+    }
+    if (typeof partial.baseFov === 'number') {
+      config.baseFov = THREE.MathUtils.clamp(partial.baseFov, 48, 72);
+    }
+    if (liveTelemetry) {
+      snap(liveTelemetry);
+    }
+  }
+
+  function getConfig() {
+    return { ...config };
+  }
+
+  function update(rawDelta, t, isPaused = false) {
     if (!t) return;
     if (!initialized) {
       snap(t);
@@ -317,15 +352,12 @@ function createCloseUpChaseCamera(camera) {
     }
 
     const dt = Math.min(Math.max(rawDelta, 0.001), 0.05);
-    const speedNorm = THREE.MathUtils.clamp(t.speedMs / 36, 0, 1);
+    const speedNorm = isPaused ? 0 : THREE.MathUtils.clamp(t.speedMs / 36, 0, 1);
     const dir = computeTrackDir(t);
 
-    // Stay intimately close (~3.2m behind, ~1.55m above skis), pulling out gently only at blistering tuck/air
-    const distBack = CAM_DIST_BACK + speedNorm * 0.45 + (t.grounded ? 0 : 0.42);
-    const heightAbove = CAM_HEIGHT_ABOVE_SKIS - t.tuckAmount * 0.14 + (t.grounded ? 0 : 0.28);
-
-    // Slight lateral counter-offset lets you see the skier's carving profile & edge spray clearly
-    const lateralShift = -t.carveAngle * 0.38;
+    const distBack = config.distBack + speedNorm * 0.45 + (t.grounded ? 0 : 0.42);
+    const heightAbove = config.heightAbove - (isPaused ? 0 : t.tuckAmount * 0.14) + (t.grounded ? 0 : 0.28);
+    const lateralShift = isPaused ? 0 : -t.carveAngle * 0.38;
 
     desiredPos.set(
       t.x - dir.x * distBack + t.rightX * lateralShift,
@@ -334,13 +366,13 @@ function createCloseUpChaseCamera(camera) {
     );
 
     const desiredGroundY = getTerrainHeight(desiredPos.x, desiredPos.z);
-    if (desiredPos.y < desiredGroundY + 0.95) {
-      desiredPos.y = desiredGroundY + 0.95;
+    if (desiredPos.y < desiredGroundY + 0.75) {
+      desiredPos.y = desiredGroundY + 0.75;
     }
 
     // Critically damped 2nd-order spring for cushioned, zero-jitter damping over terrain bumps
     const stiffnessXZ = 86;
-    const dampingXZ = 2 * Math.sqrt(stiffnessXZ); // critically damped
+    const dampingXZ = 2 * Math.sqrt(stiffnessXZ);
     const stiffnessY = 58;
     const dampingY = 2 * Math.sqrt(stiffnessY);
 
@@ -356,33 +388,34 @@ function createCloseUpChaseCamera(camera) {
     camPos.y += camVel.y * dt;
     camPos.z += camVel.z * dt;
 
-    // Never clip into snow rollers behind the skier
     const actualGroundY = getTerrainHeight(camPos.x, camPos.z);
-    if (camPos.y < actualGroundY + 0.85) {
-      camPos.y = actualGroundY + 0.85;
+    if (camPos.y < actualGroundY + 0.72) {
+      camPos.y = actualGroundY + 0.72;
       if (camVel.y < 0) camVel.y = 0;
     }
 
-    // Aim cleanly slightly ahead of the skier's shoulders down the fall line
     const lookAhead = 6.8 + speedNorm * 4.5;
-    const lookX = t.x + dir.x * lookAhead + t.rightX * (t.carveAngle * 0.45);
-    const lookZ = t.z + dir.z * lookAhead + t.rightZ * (t.carveAngle * 0.45);
+    const lookX = t.x + dir.x * lookAhead + (isPaused ? 0 : t.rightX * (t.carveAngle * 0.45));
+    const lookZ = t.z + dir.z * lookAhead + (isPaused ? 0 : t.rightZ * (t.carveAngle * 0.45));
     const lookGroundY = getTerrainHeight(lookX, lookZ);
-    const shoulderFocusY = t.shoulderY + 0.08;
-    desiredTarget.set(lookX, THREE.MathUtils.lerp(shoulderFocusY, lookGroundY + 1.05, 0.30), lookZ);
+    const shoulderFocusY = t.shoulderY + config.lookOffsetY;
+    desiredTarget.set(
+      lookX,
+      THREE.MathUtils.lerp(shoulderFocusY, lookGroundY + 1.05 + config.lookOffsetY, 0.28),
+      lookZ,
+    );
 
     camTarget.lerp(desiredTarget, 1 - Math.exp(-dt * 13.5));
 
-    // Dynamic FOV widening: 58° at rest -> 72° at top speed
-    const targetFov = THREE.MathUtils.lerp(CAM_REST_FOV, CAM_MAX_FOV, speedNorm);
+    // Dynamic FOV widening from user's Base FOV (default 58°) up to +14° (72°) at top speed
+    const targetFov = Math.min(82, config.baseFov + speedNorm * 14.0);
     currentFov = THREE.MathUtils.lerp(currentFov, targetFov, 1 - Math.exp(-dt * 5.2));
     if (Math.abs(camera.fov - currentFov) > 0.015) {
       camera.fov = currentFov;
       camera.updateProjectionMatrix();
     }
 
-    // Subtle dynamic camera bank into carving turns
-    const targetRoll = t.carveAngle * (0.048 + speedNorm * 0.055);
+    const targetRoll = isPaused ? 0 : t.carveAngle * (0.048 + speedNorm * 0.055);
     currentRoll = THREE.MathUtils.lerp(currentRoll, targetRoll, 1 - Math.exp(-dt * 7.5));
 
     tmpAxis.subVectors(camTarget, camPos).normalize();
@@ -394,14 +427,14 @@ function createCloseUpChaseCamera(camera) {
     camera.lookAt(camTarget);
   }
 
-  return { snap, update };
+  return { snap, update, setConfig, getConfig };
 }
 
 /**
  * Sets up the Three.js renderer, moving alpine sky + PMREM environment, crisp warm
  * golden sun + cool alpine HemisphereLight, tight skier-following PCFSoftShadowMap,
- * close-up spring-damped chase camera, falling snow flurries, UnrealBloomPass, and
- * ACESFilmicToneMapping.
+ * live-configurable close-up chase camera, falling snow flurries, UnrealBloomPass,
+ * and ACESFilmicToneMapping.
  */
 export function createScene(canvas) {
   const renderer = new THREE.WebGLRenderer({
@@ -410,13 +443,12 @@ export function createScene(canvas) {
     powerPreference: 'high-performance',
   });
 
-  // Cap pixelRatio at 2 for 60 fps on iPad / Retina screens
   const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
   renderer.setPixelRatio(pixelRatio);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.08;
+  renderer.toneMappingExposure = 0.98;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   const scene = new THREE.Scene();
@@ -424,9 +456,9 @@ export function createScene(canvas) {
   scene.fog = new THREE.FogExp2(FOG_COLOR, FOG_DENSITY);
 
   const camera = new THREE.PerspectiveCamera(
-    CAM_REST_FOV,
+    DEFAULT_CAMERA_CONFIG.baseFov,
     Math.max(window.innerWidth, 1) / Math.max(window.innerHeight, 1),
-    0.25,
+    0.22,
     2400,
   );
 
@@ -442,9 +474,9 @@ export function createScene(canvas) {
   const envClouds = createMovingCloudDome(sunDirection, { value: 5.0 });
   envScene.add(envSky, envClouds);
 
-  const envRenderTarget = pmremGenerator.fromScene(envScene, 0.028);
+  const envRenderTarget = pmremGenerator.fromScene(envScene, 0.026);
   scene.environment = envRenderTarget.texture;
-  scene.environmentIntensity = 0.92;
+  scene.environmentIntensity = 0.94;
 
   envSky.geometry.dispose();
   envSky.material.dispose();
@@ -452,7 +484,6 @@ export function createScene(canvas) {
   envClouds.material.dispose();
   pmremGenerator.dispose();
 
-  // Visible moving sky & sunlit drifting clouds dome in main scene
   const skyGroup = new THREE.Group();
   skyGroup.name = 'MovingAlpineSky';
   const sky = createProceduralSky(sunDirection);
@@ -460,38 +491,37 @@ export function createScene(canvas) {
   skyGroup.add(sky, cloudDome);
   scene.add(skyGroup);
 
-  // Fill Light: Cool alpine HemisphereLight (#8fb8ff sky, #3b4f73 ground, intensity 1.1)
+  // Fill Light: Cool alpine HemisphereLight for rich cold-vs-warm winter shadow contrast
   const hemiLight = new THREE.HemisphereLight(HEMI_SKY_COLOR, HEMI_GROUND_COLOR, HEMI_INTENSITY);
   hemiLight.position.set(0, 220, 0);
   scene.add(hemiLight);
 
-  // Key Light: Crisp low-angle warm golden DirectionalLight (#ffebd2, intensity 2.8)
-  // Tight 46m shadow frustum follows the skier for razor-sharp shadows right under skis & body!
+  // Key Light: Crisp low-angle warm golden DirectionalLight with tight 38m soft shadows
   const sunLight = new THREE.DirectionalLight(SUN_COLOR, SUN_INTENSITY);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(2048, 2048);
+  sunLight.shadow.radius = 2.4;
 
-  const shadowExtent = 46;
-  sunLight.shadow.camera.near = 10;
+  const shadowExtent = 54;
+  sunLight.shadow.camera.near = 8;
   sunLight.shadow.camera.far = 280;
   sunLight.shadow.camera.left = -shadowExtent;
   sunLight.shadow.camera.right = shadowExtent;
   sunLight.shadow.camera.top = shadowExtent;
   sunLight.shadow.camera.bottom = -shadowExtent;
-  sunLight.shadow.bias = -0.00028;
-  sunLight.shadow.normalBias = 0.045;
+  sunLight.shadow.bias = -0.00024;
+  sunLight.shadow.normalBias = 0.032;
 
   scene.add(sunLight);
   scene.add(sunLight.target);
 
-  const sunOffset = sunDirection.clone().multiplyScalar(135);
+  const sunOffset = sunDirection.clone().multiplyScalar(140);
   const shadowTexelSize = (shadowExtent * 2) / 2048;
 
-  // Gentle falling wind-blown snow flurries
   const snowFlurries = createSnowFlurries(timeUniform);
   scene.add(snowFlurries.points);
 
-  // Post-processing: RenderPass -> subtle half-res UnrealBloomPass (strength 0.2, threshold 0.88) -> OutputPass (ACES 1.08)
+  // Post-processing: RenderPass -> subtle half-res UnrealBloomPass -> OutputPass (ACES 1.08)
   const initWidth = Math.max(canvas.clientWidth || window.innerWidth, 1);
   const initHeight = Math.max(canvas.clientHeight || window.innerHeight, 1);
   const composer = new EffectComposer(renderer);
@@ -501,9 +531,9 @@ export function createScene(canvas) {
   const renderPass = new RenderPass(scene, camera);
   const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(Math.max(1, Math.floor(initWidth * 0.5)), Math.max(1, Math.floor(initHeight * 0.5))),
-    0.2, // subtle bloom strength
-    0.52, // soft radius
-    0.88, // crisp threshold for sun & brightest snow glints
+    0.16,
+    0.48,
+    0.93,
   );
   const outputPass = new OutputPass();
 
@@ -524,10 +554,9 @@ export function createScene(canvas) {
     },
   });
 
-  skier = createSkier(camera, controls);
+  skier = createSkier(camera, controls, sunDirection);
   scene.add(skier.group);
 
-  // Wrap skier.reset so resetting from game.js/HUD also snaps the close-up chase camera cleanly
   const rawReset = skier.reset;
   skier.reset = () => {
     rawReset();
@@ -550,8 +579,20 @@ export function createScene(canvas) {
     sunLight.target.updateMatrixWorld();
   }
 
-  function updateChaseCamera(delta, telemetry) {
-    chaseCamera.update(delta, telemetry);
+  function updateChaseCamera(delta, telemetry, isPaused = false) {
+    chaseCamera.update(delta, telemetry, isPaused);
+  }
+
+  function setCameraConfig(partial) {
+    chaseCamera.setConfig(partial, skier?.getTelemetry());
+  }
+
+  function getCameraConfig() {
+    return chaseCamera.getConfig();
+  }
+
+  function snapChaseCamera() {
+    if (skier) chaseCamera.snap(skier.getTelemetry());
   }
 
   function updateAtmosphere(elapsedSec) {
@@ -611,6 +652,9 @@ export function createScene(canvas) {
     skier,
     updateSunTarget,
     updateChaseCamera,
+    setCameraConfig,
+    getCameraConfig,
+    snapChaseCamera,
     updateAtmosphere,
     renderFrame,
     resize,

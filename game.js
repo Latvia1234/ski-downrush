@@ -22,6 +22,7 @@ const GHOST_SAMPLE_INTERVAL = 1 / 15; // ~15 Hz recording
 
 const PB_STORAGE_PREFIX = 'ski-downrush:pb:';
 const NAME_STORAGE_KEY = 'ski-downrush:player-name';
+const GHOST_VISIBLE_STORAGE_KEY = 'ski-downrush:show-ghost';
 
 // ============================================================================
 // Formatting Helpers
@@ -600,6 +601,24 @@ function savePlayerName(name) {
   }
 }
 
+function loadGhostEnabled() {
+  try {
+    const raw = window.localStorage.getItem(GHOST_VISIBLE_STORAGE_KEY);
+    if (raw === 'false') return false;
+  } catch {
+    // Ignore storage errors
+  }
+  return true;
+}
+
+function saveGhostEnabled(enabled) {
+  try {
+    window.localStorage.setItem(GHOST_VISIBLE_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 // ============================================================================
 // 5. Downrush Daily Game Loop Controller
 // ============================================================================
@@ -616,6 +635,7 @@ export function createDailyGame({ scene, skier, ui }) {
   let personalBest = loadPersonalBest(dailyDate);
   let leaderboardEntries = [];
   let activeGhost = null; // { label, time, splits, ghostPoints }
+  let ghostEnabled = loadGhostEnabled();
 
   // Active run recording state
   let currentGhostPoints = [];
@@ -624,6 +644,21 @@ export function createDailyGame({ scene, skier, ui }) {
   let finishHandled = false;
   let completedRun = null; // { time, splits, ghostPoints, maxSpeedMph, isNewPB }
   let splitToastTimer = 0;
+
+  function setGhostEnabled(enabled) {
+    ghostEnabled = Boolean(enabled);
+    saveGhostEnabled(ghostEnabled);
+    if (!ghostEnabled) {
+      ghostRig.root.visible = false;
+    }
+    updateGhostHudLabel();
+    ui.onGhostToggleChange?.(ghostEnabled);
+    return ghostEnabled;
+  }
+
+  function isGhostEnabled() {
+    return ghostEnabled;
+  }
 
   function setActiveGhostFromPB() {
     if (personalBest && personalBest.ghostPoints?.length > 1) {
@@ -657,6 +692,12 @@ export function createDailyGame({ scene, skier, ui }) {
 
   function updateGhostHudLabel() {
     if (!ui.ghostBadgeEl) return;
+    if (!ghostEnabled) {
+      ui.ghostBadgeEl.textContent = 'Ghost: Off';
+      ui.ghostBadgeEl.dataset.disabled = 'true';
+      return;
+    }
+    delete ui.ghostBadgeEl.dataset.disabled;
     ui.ghostBadgeEl.textContent = activeGhost
       ? `Ghost: ${activeGhost.label}`
       : 'Ghost: First Daily Run';
@@ -697,6 +738,7 @@ export function createDailyGame({ scene, skier, ui }) {
   }
 
   function startFreshRun() {
+    ui.onStartRun?.();
     skier.setPaused(false);
     skier.reset();
     resetRunState();
@@ -756,6 +798,7 @@ export function createDailyGame({ scene, skier, ui }) {
       raceBtn.textContent = hasGhost ? 'Race this Ghost' : 'No Ghost';
       raceBtn.addEventListener('click', () => {
         setActiveGhostFromRun(entry, `#${idx + 1}`);
+        setGhostEnabled(true);
         startFreshRun();
       });
 
@@ -930,7 +973,9 @@ export function createDailyGame({ scene, skier, ui }) {
 
   ui.closeModalBtnEl?.addEventListener('click', () => {
     closeModal();
-    if (!finishHandled) {
+    if (typeof ui.onModalClose === 'function') {
+      ui.onModalClose({ finishHandled });
+    } else if (!finishHandled) {
       skier.setPaused(false);
       ui.onPauseChange?.(false);
     }
@@ -942,6 +987,7 @@ export function createDailyGame({ scene, skier, ui }) {
 
   // Initial ghost setup: load local PB immediately, then fetch today's Firestore Top #1 ghost
   setActiveGhostFromPB();
+  ui.onGhostToggleChange?.(ghostEnabled);
   refreshLeaderboard({ selectTopGhostIfUnset: true });
 
   // --------------------------------------------------------------------------
@@ -991,8 +1037,12 @@ export function createDailyGame({ scene, skier, ui }) {
       }
     }
 
-    // Update live Cyan Ghost Skier mesh racing alongside player
-    if (activeGhost?.ghostPoints?.length > 1) {
+    // Update live Cyan Ghost Skier mesh racing alongside player (unless disabled by user)
+    if (ghostEnabled && !skier.isPaused() && activeGhost?.ghostPoints?.length > 1) {
+      const ghostSample = sampleGhostAtTime(activeGhost.ghostPoints, telemetry.runTime);
+      ghostRig.setPose(ghostSample, elapsedSec);
+    } else if (ghostEnabled && skier.isPaused() && telemetry.runTime > 0.05 && activeGhost?.ghostPoints?.length > 1) {
+      // Keep ghost frozen in place while paused mid-run, but keep summit preview uncluttered on Intro/Settings
       const ghostSample = sampleGhostAtTime(activeGhost.ghostPoints, telemetry.runTime);
       ghostRig.setPose(ghostSample, elapsedSec);
     } else {
@@ -1053,6 +1103,7 @@ export function createDailyGame({ scene, skier, ui }) {
       liveDelta,
       splits: currentSplits,
       activeGhostLabel: activeGhost?.label || null,
+      ghostEnabled,
       finished: finishHandled,
     };
   }
@@ -1063,6 +1114,8 @@ export function createDailyGame({ scene, skier, ui }) {
     resetRun: startFreshRun,
     openLeaderboard: openLeaderboardModal,
     closeLeaderboard: closeModal,
+    setGhostEnabled,
+    isGhostEnabled,
     dispose() {
       courseVisuals.dispose();
       ghostRig.dispose();

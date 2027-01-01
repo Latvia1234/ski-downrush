@@ -17,7 +17,14 @@ function clamp(v, min, max) {
 }
 
 function isInteractiveUiTarget(target) {
-  return target instanceof Element && Boolean(target.closest('button, a, input, .control-dock'));
+  return (
+    target instanceof Element &&
+    Boolean(
+      target.closest(
+        'button, a, input, label, .control-dock, .intro-overlay, .settings-drawer, .modal-backdrop',
+      ),
+    )
+  );
 }
 
 export function createControls(domElement, { onRestart } = {}) {

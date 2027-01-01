@@ -35,8 +35,117 @@
         aria-label="3D alpine mountain ski course"
       ></canvas>
 
-      <!-- Minimal Top-Corner Telemetry HUD -->
-      <header class="hud-top" aria-label="Daily time-trial telemetry">
+      <!-- Intro Screen Overlay (shown on launch over live 3D summit view) -->
+      <section
+        id="intro-screen"
+        class="intro-overlay"
+        aria-label="Ski Downrush main menu"
+      >
+        <div class="hud-card intro-card">
+          <div class="intro-kicker-row">
+            <span class="intro-kicker">DAILY ALPINE TIME-TRIAL</span>
+            <span id="intro-daily-seed" class="seed-pill">----/--/--</span>
+          </div>
+          <h1 class="intro-title">SKI DOWNRUSH</h1>
+          <p class="intro-tagline">
+            3,000m seeded mountain descent. Carve the fall line, hold your tuck, and beat today&rsquo;s ghost.
+          </p>
+
+          <div class="intro-actions">
+            <button id="btn-intro-play" type="button" class="intro-btn intro-btn--primary">
+              Play
+            </button>
+            <button id="btn-intro-leaderboard" type="button" class="intro-btn">
+              Leaderboard
+            </button>
+            <button id="btn-intro-settings" type="button" class="intro-btn">
+              Settings
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Live-Preview Settings Drawer (positioned to keep skier & camera clearly visible) -->
+      <aside
+        id="settings-panel"
+        class="hud-card settings-drawer"
+        hidden
+        aria-label="Camera and ghost settings"
+      >
+        <header class="settings-header">
+          <div>
+            <h2 class="settings-title">Settings</h2>
+            <p class="settings-subtitle">Live 3D camera preview</p>
+          </div>
+          <button id="btn-close-settings" type="button" class="modal-close-btn" aria-label="Close settings">
+            &times;
+          </button>
+        </header>
+
+        <div class="settings-section">
+          <div class="settings-preset-row" role="group" aria-label="Camera presets">
+            <button type="button" class="preset-chip" data-cam-preset="close">Close Pro</button>
+            <button type="button" class="preset-chip" data-cam-preset="balanced">Balanced</button>
+            <button type="button" class="preset-chip" data-cam-preset="wide">Wide Chase</button>
+          </div>
+
+          <label class="slider-row" for="cam-dist-slider">
+            <span class="slider-head">
+              <span>Distance Behind</span>
+              <output id="cam-dist-val" for="cam-dist-slider">3.2 m</output>
+            </span>
+            <input id="cam-dist-slider" type="range" min="2.2" max="7.5" step="0.1" value="3.2" />
+          </label>
+
+          <label class="slider-row" for="cam-height-slider">
+            <span class="slider-head">
+              <span>Camera Height</span>
+              <output id="cam-height-val" for="cam-height-slider">1.55 m</output>
+            </span>
+            <input id="cam-height-slider" type="range" min="1.0" max="3.6" step="0.05" value="1.55" />
+          </label>
+
+          <label class="slider-row" for="cam-pitch-slider">
+            <span class="slider-head">
+              <span>Vertical Aim</span>
+              <output id="cam-pitch-val" for="cam-pitch-slider">+0.08 m</output>
+            </span>
+            <input id="cam-pitch-slider" type="range" min="-0.45" max="0.75" step="0.03" value="0.08" />
+          </label>
+
+          <label class="slider-row" for="cam-fov-slider">
+            <span class="slider-head">
+              <span>Base FOV</span>
+              <output id="cam-fov-val" for="cam-fov-slider">58&deg;</output>
+            </span>
+            <input id="cam-fov-slider" type="range" min="48" max="72" step="1" value="58" />
+          </label>
+        </div>
+
+        <div class="settings-divider"></div>
+
+        <div class="settings-section">
+          <label class="toggle-row" for="toggle-ghost-input">
+            <span class="toggle-copy">
+              <strong>Show Ghost Skier</strong>
+              <small>Disable the cyan replay ghost of previous runs</small>
+            </span>
+            <input id="toggle-ghost-input" type="checkbox" class="toggle-switch" checked />
+          </label>
+        </div>
+
+        <footer class="settings-footer">
+          <button id="btn-reset-camera" type="button" class="ctrl-btn">
+            Reset Camera
+          </button>
+          <button id="btn-settings-done" type="button" class="ctrl-btn ctrl-btn--primary">
+            Done
+          </button>
+        </footer>
+      </aside>
+
+      <!-- Minimal Top-Corner Telemetry HUD (hidden while on Intro Screen) -->
+      <header id="hud-top" class="hud-top" hidden aria-label="Daily time-trial telemetry">
         <div class="hud-card hud-brand">
           <div class="brand-row">
             <h1 class="brand-title">SKI DOWNRUSH</h1>
@@ -91,8 +200,8 @@
         <span id="split-toast-delta" class="split-toast-delta" data-trend="neutral">Even Pace</span>
       </div>
 
-      <!-- Compact Bottom Control Dock -->
-      <nav class="hud-bottom" aria-label="Run controls">
+      <!-- Compact Bottom Control Dock (hidden while on Intro Screen) -->
+      <nav id="hud-bottom" class="hud-bottom" hidden aria-label="Run controls">
         <div class="hud-card control-dock">
           <button id="btn-pause" type="button" class="ctrl-btn ctrl-btn--primary" aria-pressed="false">
             Pause
@@ -100,8 +209,14 @@
           <button id="btn-reset" type="button" class="ctrl-btn">
             Restart (R)
           </button>
+          <button id="btn-ghost-quick" type="button" class="ctrl-btn" aria-pressed="true">
+            Ghost: On
+          </button>
           <button id="btn-leaderboard" type="button" class="ctrl-btn">
             Top 10
+          </button>
+          <button id="btn-hud-settings" type="button" class="ctrl-btn">
+            Settings
           </button>
           <span class="controls-hint" aria-label="Touch and keyboard controls">
             <span class="hint-desktop">A/D Steer &bull; S Brake &bull; Space Jump</span>
@@ -170,6 +285,10 @@
           </div>
 
           <footer class="modal-footer">
+            <label class="inline-ghost-toggle" for="modal-ghost-toggle">
+              <input id="modal-ghost-toggle" type="checkbox" checked />
+              <span>Show Ghost</span>
+            </label>
             <button id="btn-race-again" type="button" class="ctrl-btn ctrl-btn--primary">
               Race Again (R)
             </button>

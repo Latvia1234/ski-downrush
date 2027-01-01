@@ -524,6 +524,7 @@ uniform float uTime;
 attribute float aHeightNorm;
 attribute float aTreeAO;
 attribute float aSnowCoverage;
+varying float vHeightNorm;
 varying float vTreeAO;
 varying float vSnowCoverage;
 varying vec3 vTreeWorldPos;
@@ -531,6 +532,7 @@ varying vec3 vTreeWorldNormal;
 `;
 
 const WIND_VERTEX_BODY = /* glsl */ `
+vHeightNorm = aHeightNorm;
 vTreeAO = aTreeAO;
 vSnowCoverage = aSnowCoverage;
 
@@ -605,20 +607,21 @@ function createTrunkMaterial(timeUniform, textures) {
   return mat;
 }
 
-function createFoliageMaterial(timeUniform, textures) {
+function createFoliageMaterial(timeUniform, sunDirection, textures) {
   const mat = new THREE.MeshStandardMaterial({
     map: textures.boughMap,
     bumpMap: textures.boughBump,
-    bumpScale: 0.09,
+    bumpScale: 0.10,
     alphaTest: 0.42,
     side: THREE.DoubleSide,
-    roughness: 0.86,
+    roughness: 0.84,
     metalness: 0.0,
-    envMapIntensity: 0.35,
+    envMapIntensity: 0.36,
   });
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = timeUniform;
+    shader.uniforms.uSunDir = { value: sunDirection.clone().normalize() };
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\n${WIND_VERTEX_PARS}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${WIND_VERTEX_BODY}`);
@@ -628,6 +631,8 @@ function createFoliageMaterial(timeUniform, textures) {
       .replace(
         '#include <common>',
         `#include <common>
+        uniform vec3 uSunDir;
+        varying float vHeightNorm;
         varying float vTreeAO;
         varying float vSnowCoverage;
         varying vec3 vTreeWorldNormal;`,
@@ -635,8 +640,9 @@ function createFoliageMaterial(timeUniform, textures) {
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        // Apply baked soft interior AO darkening toward the trunk core
-        diffuseColor.rgb *= vTreeAO;
+        // Distinct conifer whorl depth: deep shadowed inner tiers vs sunlit outer needles
+        float tierBand = 0.86 + 0.18 * smoothstep(0.15, 0.92, fract(vHeightNorm * 8.5));
+        diffuseColor.rgb *= vTreeAO * tierBand;
 
         // Subtle windblown frost dusting on upward-facing outer needles
         vec3 nw = normalize(vTreeWorldNormal);
@@ -646,8 +652,12 @@ function createFoliageMaterial(timeUniform, textures) {
       .replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
-        reflectedLight.indirectDiffuse *= vec3(0.74, 0.84, 1.12);
-        reflectedLight.directDiffuse *= vec3(1.08, 1.00, 0.89);`,
+        // Clear sunlit golden bough tips vs deep cool blue shadowed lower/leeward whorls
+        vec3 fnw = normalize(vTreeWorldNormal);
+        float boughSun = smoothstep(-0.15, 0.62, dot(fnw, uSunDir)) * smoothstep(0.42, 0.96, vTreeAO);
+        float crownLift = mix(0.84, 1.18, vHeightNorm);
+        reflectedLight.indirectDiffuse *= vec3(0.62, 0.76, 1.14);
+        reflectedLight.directDiffuse *= mix(vec3(0.86, 0.90, 0.96), vec3(1.24, 1.08, 0.84) * crownLift, boughSun);`,
       );
   };
 
@@ -675,16 +685,44 @@ function createFoliageDepthMaterial(timeUniform, textures) {
   return depthMat;
 }
 
+/**
+ * Alpha-tested depth material for snow-laden branch hoods so upper boughs cast
+ * layered shadows onto lower tiers and onto the ski slope below.
+ */
+function createSnowCapDepthMaterial(timeUniform, textures) {
+  const depthMat = new THREE.MeshDepthMaterial({
+    depthPacking: THREE.RGBADepthPacking,
+    map: textures.snowMap,
+    alphaTest: 0.42,
+  });
+
+  depthMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = timeUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${WIND_VERTEX_PARS}`)
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        float snowScale = clamp(aSnowCoverage, 0.42, 1.18);
+        transformed.xz *= mix(0.80, 1.06, clamp(snowScale, 0.0, 1.0));
+        transformed.y += (snowScale - 0.78) * 0.06;
+        ${WIND_VERTEX_BODY}`,
+      );
+  };
+
+  return depthMat;
+}
+
 function createSnowCapMaterial(timeUniform, sunDirection, textures) {
   const mat = new THREE.MeshStandardMaterial({
     map: textures.snowMap,
     bumpMap: textures.snowBump,
-    bumpScale: 0.07,
+    bumpScale: 0.085,
     alphaTest: 0.38,
     side: THREE.DoubleSide,
-    roughness: 0.38,
+    roughness: 0.34,
     metalness: 0.02,
-    envMapIntensity: 0.88,
+    envMapIntensity: 0.90,
   });
 
   mat.onBeforeCompile = (shader) => {
@@ -709,6 +747,7 @@ function createSnowCapMaterial(timeUniform, sunDirection, textures) {
         '#include <common>',
         `#include <common>
         uniform vec3 uSunDir;
+        varying float vHeightNorm;
         varying float vTreeAO;
         varying vec3 vTreeWorldPos;
         varying vec3 vTreeWorldNormal;`,
@@ -716,20 +755,22 @@ function createSnowCapMaterial(timeUniform, sunDirection, textures) {
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        // Subtle blue-white snow depth tinted gently by interior branch AO
-        diffuseColor.rgb *= mix(0.82, 1.0, clamp(vTreeAO, 0.0, 1.0));`,
+        // Layered snow-hood depth: cool blue shadowed underside vs crisp upper bough shelves
+        float shelfGrad = mix(0.84, 1.04, smoothstep(0.1, 0.95, vHeightNorm));
+        diffuseColor.rgb *= mix(0.76, 1.02, clamp(vTreeAO, 0.0, 1.0)) * shelfGrad;`,
       )
       .replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
-        reflectedLight.indirectDiffuse *= vec3(0.68, 0.80, 1.14);
-        reflectedLight.directDiffuse *= vec3(1.10, 1.02, 0.88);
-
         vec3 nw = normalize(vTreeWorldNormal);
+        float capSunHit = smoothstep(-0.10, 0.56, dot(nw, uSunDir));
+        reflectedLight.indirectDiffuse *= vec3(0.60, 0.74, 1.16);
+        reflectedLight.directDiffuse *= mix(vec3(0.88, 0.92, 1.02), vec3(1.18, 1.05, 0.86), capSunHit);
+
         vec3 vd = normalize(cameraPosition - vTreeWorldPos);
         vec3 hv = normalize(uSunDir + vd);
-        float glint = pow(max(dot(nw, hv), 0.0), 52.0) * smoothstep(0.08, 0.48, dot(nw, uSunDir));
-        reflectedLight.directSpecular += vec3(1.12, 1.02, 0.88) * glint * 0.52;`,
+        float glint = pow(max(dot(nw, hv), 0.0), 48.0) * smoothstep(0.06, 0.48, dot(nw, uSunDir));
+        reflectedLight.directSpecular += vec3(1.16, 1.04, 0.88) * glint * 0.62;`,
       );
   };
 
@@ -916,9 +957,10 @@ export function createForest(sunDirection = new THREE.Vector3(-0.7, 0.4, -0.5).n
   const timeUniform = { value: 0 };
 
   const trunkMat = createTrunkMaterial(timeUniform, textures);
-  const foliageMat = createFoliageMaterial(timeUniform, textures);
+  const foliageMat = createFoliageMaterial(timeUniform, sunDirection, textures);
   const foliageDepthMat = createFoliageDepthMaterial(timeUniform, textures);
   const snowCapMat = createSnowCapMaterial(timeUniform, sunDirection, textures);
+  const snowCapDepthMat = createSnowCapDepthMaterial(timeUniform, textures);
 
   const trunkMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, count);
   const foliageMesh = new THREE.InstancedMesh(foliageGeo, foliageMat, count);
@@ -929,8 +971,9 @@ export function createForest(sunDirection = new THREE.Vector3(-0.7, 0.4, -0.5).n
   foliageMesh.castShadow = true;
   foliageMesh.receiveShadow = true;
   foliageMesh.customDepthMaterial = foliageDepthMat;
-  snowCapMesh.castShadow = false;
+  snowCapMesh.castShadow = true;
   snowCapMesh.receiveShadow = true;
+  snowCapMesh.customDepthMaterial = snowCapDepthMat;
 
   trunkMesh.frustumCulled = false;
   foliageMesh.frustumCulled = false;
@@ -975,6 +1018,7 @@ export function createForest(sunDirection = new THREE.Vector3(-0.7, 0.4, -0.5).n
     foliageMat.dispose();
     foliageDepthMat.dispose();
     snowCapMat.dispose();
+    snowCapDepthMat.dispose();
   }
 
   return {
