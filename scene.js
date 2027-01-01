@@ -497,32 +497,36 @@ export function createScene(canvas) {
   hemiLight.position.set(0, 220, 0);
   scene.add(hemiLight);
 
-  // Key Light: Crisp low-angle warm golden DirectionalLight with tight 38m soft shadows
+  // Key Light: Crisp low-angle warm golden DirectionalLight with stable light-space snapped shadows
   const sunLight = new THREE.DirectionalLight(SUN_COLOR, SUN_INTENSITY);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(2048, 2048);
-  sunLight.shadow.radius = 2.4;
+  sunLight.shadow.radius = 2.0;
 
-  const shadowExtent = 54;
-  sunLight.shadow.camera.near = 8;
-  sunLight.shadow.camera.far = 280;
+  const shadowExtent = 46;
+  sunLight.shadow.camera.near = 12;
+  sunLight.shadow.camera.far = 260;
   sunLight.shadow.camera.left = -shadowExtent;
   sunLight.shadow.camera.right = shadowExtent;
   sunLight.shadow.camera.top = shadowExtent;
   sunLight.shadow.camera.bottom = -shadowExtent;
-  sunLight.shadow.bias = -0.00024;
-  sunLight.shadow.normalBias = 0.032;
+  sunLight.shadow.bias = -0.00018;
+  sunLight.shadow.normalBias = 0.044;
 
   scene.add(sunLight);
   scene.add(sunLight.target);
 
-  const sunOffset = sunDirection.clone().multiplyScalar(140);
+  const sunOffset = sunDirection.clone().multiplyScalar(135);
   const shadowTexelSize = (shadowExtent * 2) / 2048;
+  // Orthonormal light-space basis for exact shadow-map texel locking (eliminates shadow crawling & shimmer!)
+  const lightFwd = sunDirection.clone().normalize();
+  const lightRight = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), lightFwd).normalize();
+  const lightUp = new THREE.Vector3().crossVectors(lightFwd, lightRight).normalize();
 
   const snowFlurries = createSnowFlurries(timeUniform);
   scene.add(snowFlurries.points);
 
-  // Post-processing: RenderPass -> subtle half-res UnrealBloomPass -> OutputPass (ACES 1.08)
+  // Post-processing: RenderPass -> subtle half-res UnrealBloomPass -> OutputPass (ACES)
   const initWidth = Math.max(canvas.clientWidth || window.innerWidth, 1);
   const initHeight = Math.max(canvas.clientHeight || window.innerHeight, 1);
   const composer = new EffectComposer(renderer);
@@ -532,8 +536,8 @@ export function createScene(canvas) {
   const renderPass = new RenderPass(scene, camera);
   const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(Math.max(1, Math.floor(initWidth * 0.5)), Math.max(1, Math.floor(initHeight * 0.5))),
-    0.16,
-    0.48,
+    0.15,
+    0.46,
     0.93,
   );
   const outputPass = new OutputPass();
@@ -542,11 +546,12 @@ export function createScene(canvas) {
   composer.addPass(bloomPass);
   composer.addPass(outputPass);
 
-  const forest = createForest(sunDirection);
-  scene.add(forest.group);
-
+  // Build obstacles before forest so trees keep clean physical clearances around ramps, rocks & gates
   const obstacles = createObstacles(sunDirection);
   scene.add(obstacles.group);
+
+  const forest = createForest(sunDirection, obstacles);
+  scene.add(forest.group);
 
   const chaseCamera = createCloseUpChaseCamera(camera);
 
@@ -573,17 +578,21 @@ export function createScene(canvas) {
 
   chaseCamera.snap(skier.getTelemetry());
 
+  const snappedTarget = new THREE.Vector3();
   function updateSunTarget(focusPoint) {
-    const snappedX = Math.round(focusPoint.x / shadowTexelSize) * shadowTexelSize;
-    const snappedY = Math.round(focusPoint.y / shadowTexelSize) * shadowTexelSize;
-    const snappedZ = Math.round(focusPoint.z / shadowTexelSize) * shadowTexelSize;
+    // Snap focus point in directional-light UV space so shadow texels stay 100% locked to world geometry
+    const u = Math.round(focusPoint.dot(lightRight) / shadowTexelSize) * shadowTexelSize;
+    const v = Math.round(focusPoint.dot(lightUp) / shadowTexelSize) * shadowTexelSize;
+    const w = focusPoint.dot(lightFwd);
 
-    sunLight.target.position.set(snappedX, snappedY, snappedZ);
-    sunLight.position.set(
-      snappedX + sunOffset.x,
-      snappedY + sunOffset.y,
-      snappedZ + sunOffset.z,
-    );
+    snappedTarget
+      .copy(lightRight)
+      .multiplyScalar(u)
+      .addScaledVector(lightUp, v)
+      .addScaledVector(lightFwd, w);
+
+    sunLight.target.position.copy(snappedTarget);
+    sunLight.position.copy(snappedTarget).add(sunOffset);
     sunLight.target.updateMatrixWorld();
   }
 

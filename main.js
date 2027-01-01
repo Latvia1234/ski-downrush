@@ -129,6 +129,7 @@ function init() {
     scene,
     sunDirection,
     forest,
+    obstacles,
     skier,
     updateSunTarget,
     updateChaseCamera,
@@ -291,6 +292,7 @@ function init() {
   const dailyGame = createDailyGame({
     scene,
     skier,
+    obstacles,
     ui: {
       ghostBadgeEl,
       splitEls,

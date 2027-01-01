@@ -782,7 +782,7 @@ function createSnowCapMaterial(timeUniform, sunDirection, textures) {
 // Deterministic Daily Alpine Forest Placement (Scale 0.7x–1.5x, Natural Corridor)
 // ============================================================================
 
-function generateForestPlacements(rng) {
+function generateForestPlacements(rng, obstacles = null) {
   const zStart = 55;
   const zEnd = -3080;
   const maxLateral = 138;
@@ -873,9 +873,15 @@ function generateForestPlacements(rng) {
     // Scale 0.7x to 1.5x per instance
     const rawScale = 0.7 + rng() * 0.8;
     const scale = THREE.MathUtils.clamp(rawScale * biasScale, 0.7, 1.5);
-    const minSpacing = 2.8 * (0.65 + scale * 0.35);
+    const canopyRadius = 2.6 * scale;
+    const minSpacing = 3.2 * (0.65 + scale * 0.35);
 
     if (hasNearbyTree(x, z, minSpacing)) return false;
+
+    // Keep trees cleanly clear of ramps, boulders, and checkpoint archway towers
+    if (obstacles?.isClearOfObstacles && !obstacles.isClearOfObstacles(x, z, canopyRadius + 1.5, true)) {
+      return false;
+    }
 
     const y = getTerrainHeight(x, z);
     registerTree(x, z);
@@ -1235,9 +1241,12 @@ function buildChunkedConiferInstancedMeshes(placements, speciesKey, asset, mater
   return { meshes, geometriesToDispose };
 }
 
-export function createForest(sunDirection = new THREE.Vector3(-0.7, 0.4, -0.5).normalize()) {
+export function createForest(
+  sunDirection = new THREE.Vector3(-0.7, 0.4, -0.5).normalize(),
+  obstacles = null,
+) {
   const rng = createDailyForestRng();
-  const placements = generateForestPlacements(rng);
+  const placements = generateForestPlacements(rng, obstacles);
   const count = placements.length;
   const textures = createPineTextures();
 

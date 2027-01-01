@@ -54,46 +54,132 @@ export function formatDelta(deltaSeconds) {
 // 1. Course Visuals: Start Gate, Red/Blue Slalom Flags, Checkpoints & Finish Banner
 // ============================================================================
 
-function createBannerTexture(label, accentHex, checkered = false) {
+function createBannerTexture(label, accentHex, bannerWidth, bannerHeight, options = {}) {
+  const { checkered = false, badge = '' } = options;
+  const canvasW = 2048;
+  const canvasH = Math.max(192, Math.round(canvasW * (bannerHeight / Math.max(bannerWidth, 1))));
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 128;
+  canvas.width = canvasW;
+  canvas.height = canvasH;
   const ctx = canvas.getContext('2d');
 
   if (ctx) {
-    ctx.fillStyle = '#0c1c30';
-    ctx.fillRect(0, 0, 512, 128);
+    // Deep alpine navy broadcast banner backdrop with subtle vertical satin sheen
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, canvasH);
+    bgGrad.addColorStop(0.0, '#0f233e');
+    bgGrad.addColorStop(0.48, '#1a3a63');
+    bgGrad.addColorStop(1.0, '#0d1f38');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, canvasW, canvasH);
 
-    // Top and bottom racing stripes
+    // Subtle diagonal World Cup racing chevrons near left and right edges
+    const stripeH = Math.max(14, Math.round(canvasH * 0.105));
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+    for (let i = 0; i < 3; i += 1) {
+      const offL = 72 + i * 54;
+      ctx.beginPath();
+      ctx.moveTo(offL, 0);
+      ctx.lineTo(offL + 30, 0);
+      ctx.lineTo(offL - 12, canvasH);
+      ctx.lineTo(offL - 42, canvasH);
+      ctx.closePath();
+      ctx.fill();
+
+      const offR = canvasW - 72 - i * 54;
+      ctx.beginPath();
+      ctx.moveTo(offR, 0);
+      ctx.lineTo(offR - 30, 0);
+      ctx.lineTo(offR + 12, canvasH);
+      ctx.lineTo(offR + 42, canvasH);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Top and bottom vibrant FIS accent bars
     ctx.fillStyle = accentHex;
-    ctx.fillRect(0, 0, 512, 16);
-    ctx.fillRect(0, 112, 512, 16);
+    ctx.fillRect(0, 0, canvasW, stripeH);
+    ctx.fillRect(0, canvasH - stripeH, canvasW, stripeH);
+
+    // Crisp hairline white trim inside accent bars
+    const trimH = Math.max(3, Math.round(canvasH * 0.016));
+    ctx.fillStyle = 'rgba(244, 249, 255, 0.85)';
+    ctx.fillRect(0, stripeH, canvasW, trimH);
+    ctx.fillRect(0, canvasH - stripeH - trimH, canvasW, trimH);
 
     if (checkered) {
-      const sq = 16;
-      for (let x = 0; x < 512; x += sq) {
-        const even = (x / sq) % 2 === 0;
-        ctx.fillStyle = even ? '#f4f9ff' : '#0c1c30';
-        ctx.fillRect(x, 16, sq, 12);
-        ctx.fillStyle = even ? '#0c1c30' : '#f4f9ff';
-        ctx.fillRect(x, 100, sq, 12);
+      const sq = Math.max(18, Math.round(canvasH * 0.105));
+      for (let x = 0; x < canvasW; x += sq) {
+        const even = Math.floor(x / sq) % 2 === 0;
+        ctx.fillStyle = even ? '#f6fbff' : '#091526';
+        ctx.fillRect(x, stripeH + trimH, sq, sq);
+        ctx.fillStyle = even ? '#091526' : '#f6fbff';
+        ctx.fillRect(x, canvasH - stripeH - trimH - sq, sq, sq);
       }
     }
 
-    ctx.fillStyle = '#f5faff';
-    ctx.font = '800 54px system-ui, -apple-system, sans-serif';
+    // Left & right sector / distance badges with clean pill frame
+    if (badge) {
+      const badgeFontPx = Math.round(canvasH * 0.25);
+      ctx.font = `800 ${badgeFontPx}px system-ui, -apple-system, BlinkMacSystemFont, sans-serif`;
+      const badgeTextW = ctx.measureText(badge).width;
+      const padX = Math.round(badgeFontPx * 0.72);
+      const pillW = badgeTextW + padX * 2;
+      const pillH = Math.round(canvasH * 0.42);
+      const pillY = Math.round((canvasH - pillH) * 0.5);
+
+      for (const pillX of [Math.round(canvasW * 0.065), Math.round(canvasW * 0.935 - pillW)]) {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.11)';
+        ctx.fillRect(pillX, pillY, pillW, pillH);
+        ctx.strokeStyle = accentHex;
+        ctx.lineWidth = Math.max(3, Math.round(canvasH * 0.016));
+        ctx.strokeRect(pillX, pillY, pillW, pillH);
+
+        ctx.fillStyle = '#eaf4ff';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(badge, pillX + pillW * 0.5, canvasH * 0.51);
+      }
+    }
+
+    // Perfectly proportioned centered headline text (zero horizontal stretching!)
+    let fontPx = Math.round(canvasH * (checkered ? 0.44 : 0.48));
+    ctx.font = `900 ${fontPx}px system-ui, -apple-system, BlinkMacSystemFont, sans-serif`;
+    const maxTextW = canvasW * 0.56;
+    const measuredW = ctx.measureText(label).width;
+    if (measuredW > maxTextW) {
+      fontPx = Math.floor(fontPx * (maxTextW / measuredW));
+      ctx.font = `900 ${fontPx}px system-ui, -apple-system, BlinkMacSystemFont, sans-serif`;
+    }
+
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(label, 256, 66);
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+    ctx.shadowBlur = Math.round(canvasH * 0.05);
+    ctx.shadowOffsetY = Math.round(canvasH * 0.018);
+    ctx.fillStyle = '#f8fcff';
+    ctx.fillText(label, canvasW * 0.5, canvasH * 0.515);
   }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
   tex.needsUpdate = true;
   return tex;
 }
 
-function buildGateArchway({ z, width, height, label, bannerColor, checkered = false, disposables }) {
+function buildGateArchway({
+  z,
+  width,
+  height,
+  bannerHeight = 2.55,
+  label,
+  badge = '',
+  bannerColor,
+  checkered = false,
+  disposables,
+}) {
   const gateGroup = new THREE.Group();
   const cx = getCourseCenterX(z);
   const leftX = cx - width * 0.5;
@@ -106,110 +192,154 @@ function buildGateArchway({ z, width, height, label, bannerColor, checkered = fa
   const fabricMaps = getTechFabricMaps();
 
   const trussMat = new THREE.MeshStandardMaterial({
-    color: 0xcbd6e4,
+    color: 0xd0dbe8,
     normalMap: metalMaps.normalMap,
     roughnessMap: metalMaps.roughnessMap,
     roughness: 0.28,
-    metalness: 0.85,
+    metalness: 0.84,
+    envMapIntensity: 0.95,
   });
-  const footMat = new THREE.MeshStandardMaterial({ color: 0x151e2b, roughness: 0.72, metalness: 0.2 });
+  const frameMat = new THREE.MeshStandardMaterial({
+    color: 0x162233,
+    normalMap: metalMaps.normalMap,
+    roughness: 0.42,
+    metalness: 0.65,
+  });
+  const footMat = new THREE.MeshStandardMaterial({ color: 0x182230, roughness: 0.78, metalness: 0.16 });
   const redPadMat = new THREE.MeshStandardMaterial({
     color: 0xdc322f,
     normalMap: fabricMaps.normalMap,
     roughnessMap: fabricMaps.roughnessMap,
-    roughness: 0.52,
+    roughness: 0.54,
   });
   const bluePadMat = new THREE.MeshStandardMaterial({
     color: 0x1877d2,
     normalMap: fabricMaps.normalMap,
     roughnessMap: fabricMaps.roughnessMap,
-    roughness: 0.52,
+    roughness: 0.54,
   });
-  disposables.materials.push(trussMat, footMat, redPadMat, bluePadMat);
+  disposables.materials.push(trussMat, frameMat, footMat, redPadMat, bluePadMat);
 
-  const poleGeo = new THREE.CylinderGeometry(0.14, 0.16, 1, 12);
-  const padGeo = new THREE.CylinderGeometry(0.28, 0.30, 2.35, 12);
-  const footGeo = new THREE.CylinderGeometry(0.46, 0.54, 0.45, 12);
-  const finialGeo = new THREE.ConeGeometry(0.22, 0.65, 10);
-  disposables.geometries.push(poleGeo, padGeo, footGeo, finialGeo);
+  const poleGeo = new THREE.CylinderGeometry(0.11, 0.125, 1, 10);
+  const rungGeo = new THREE.CylinderGeometry(0.048, 0.048, 0.76, 8);
+  rungGeo.rotateZ(Math.PI * 0.5);
+  const padGeo = new THREE.CylinderGeometry(0.32, 0.35, 2.55, 12);
+  const footGeo = new THREE.BoxGeometry(1.32, 1.50, 0.95);
+  const finialGeo = new THREE.ConeGeometry(0.22, 0.62, 10);
+  disposables.geometries.push(poleGeo, rungGeo, padGeo, footGeo, finialGeo);
 
-  // Left (red safety pad) and right (blue safety pad) grounded alpine steel columns
+  // Twin-column aluminum lattice gantry towers grounded deeply (-1.6m) into snowpack
+  const towerSpread = 0.36;
   const pillars = [
-    { x: leftX, y: leftY, padMat: redPadMat },
-    { x: rightX, y: rightY, padMat: bluePadMat },
+    { x: leftX, y: leftY, padMat: redPadMat, side: -1 },
+    { x: rightX, y: rightY, padMat: bluePadMat, side: 1 },
   ];
 
   for (const p of pillars) {
-    const colH = topY - (p.y - 1.2);
-    const pole = new THREE.Mesh(poleGeo, trussMat);
-    pole.scale.set(1, colH, 1);
-    pole.position.set(p.x, p.y - 1.2 + colH * 0.5, z);
-    pole.castShadow = true;
-    gateGroup.add(pole);
+    const colBottom = p.y - 1.6;
+    const colH = topY + 0.25 - colBottom;
 
-    // Snow-grounded base footing + padded alpine crash bumper
+    for (const dxOff of [-towerSpread, towerSpread]) {
+      const pole = new THREE.Mesh(poleGeo, trussMat);
+      pole.scale.set(1, colH, 1);
+      pole.position.set(p.x + dxOff, colBottom + colH * 0.5, z);
+      pole.castShadow = true;
+      pole.receiveShadow = true;
+      gateGroup.add(pole);
+    }
+
+    // Horizontal truss cross-rungs along each vertical tower
+    for (let ry = p.y + 2.4; ry <= topY; ry += 1.35) {
+      const rung = new THREE.Mesh(rungGeo, trussMat);
+      rung.position.set(p.x, ry, z);
+      rung.castShadow = true;
+      gateGroup.add(rung);
+    }
+
+    // Deeply embedded concrete/rubber snow footing so slopes never expose floating edges
     const foot = new THREE.Mesh(footGeo, footMat);
-    foot.position.set(p.x, p.y + 0.08, z);
+    foot.position.set(p.x, p.y - 0.58, z);
+    foot.receiveShadow = true;
     gateGroup.add(foot);
 
+    // FIS high-impact cylindrical crash pad protecting the inside leg of each tower
     const pad = new THREE.Mesh(padGeo, p.padMat);
-    pad.position.set(p.x, p.y + 1.35, z);
+    pad.position.set(p.x - p.side * towerSpread, p.y + 1.25, z);
     pad.castShadow = true;
+    pad.receiveShadow = true;
     gateGroup.add(pad);
 
-    // Crown finial cap atop each gantry tower
     const finial = new THREE.Mesh(finialGeo, p.padMat);
-    finial.position.set(p.x, topY + 0.32, z);
+    finial.position.set(p.x, topY + 0.55, z);
     gateGroup.add(finial);
   }
 
-  // Structural steel overhead gantry truss beams
-  const beamGeo = new THREE.CylinderGeometry(0.085, 0.085, width + 0.8, 10);
+  // Structural aluminum overhead gantry truss beams framing the banner cleanly
+  const bannerWidth = width - towerSpread * 2 - 0.16;
+  const beamGeo = new THREE.CylinderGeometry(0.085, 0.085, width + towerSpread * 2 + 0.5, 10);
   beamGeo.rotateZ(Math.PI * 0.5);
   disposables.geometries.push(beamGeo);
 
   const topBeam = new THREE.Mesh(beamGeo, trussMat);
-  topBeam.position.set(cx, topY + 0.12, z);
+  topBeam.position.set(cx, topY + 0.14, z);
+  topBeam.castShadow = true;
   const botBeam = new THREE.Mesh(beamGeo, trussMat);
-  botBeam.position.set(cx, topY - 1.92, z);
+  botBeam.position.set(cx, topY - bannerHeight - 0.12, z);
+  botBeam.castShadow = true;
   gateGroup.add(topBeam, botBeam);
 
-  // Tensioned overhead alpine banner with technical fabric PBR shading
-  const bannerTex = createBannerTexture(label, bannerColor, checkered);
-  const bannerGeo = new THREE.BoxGeometry(width - 0.1, 1.92, 0.14);
-  const bannerMat = new THREE.MeshStandardMaterial({
+  // Tensioned overhead alpine banner with exact 1:1 aspect-ratio high-DPI canvas & clean framed sides
+  const bannerTex = createBannerTexture(label, bannerColor, bannerWidth, bannerHeight, {
+    checkered,
+    badge,
+  });
+  const bannerGeo = new THREE.BoxGeometry(bannerWidth, bannerHeight, 0.18);
+  const bannerFaceMat = new THREE.MeshStandardMaterial({
     map: bannerTex,
+    emissive: 0xffffff,
+    emissiveMap: bannerTex,
+    emissiveIntensity: 0.28,
     normalMap: fabricMaps.normalMap,
-    normalScale: new THREE.Vector2(0.35, 0.35),
+    normalScale: new THREE.Vector2(0.24, 0.24),
     roughnessMap: fabricMaps.roughnessMap,
-    roughness: 0.48,
+    roughness: 0.46,
     metalness: 0.04,
   });
   disposables.textures.push(bannerTex);
   disposables.geometries.push(bannerGeo);
-  disposables.materials.push(bannerMat);
+  disposables.materials.push(bannerFaceMat);
 
-  const banner = new THREE.Mesh(bannerGeo, bannerMat);
-  banner.position.set(cx, topY - 0.90, z);
+  // Map high-res banner only to front (+Z) and back (-Z); keep top/bottom/sides clean dark aluminum
+  const bannerMaterials = [
+    frameMat,
+    frameMat,
+    frameMat,
+    frameMat,
+    bannerFaceMat,
+    bannerFaceMat,
+  ];
+  const banner = new THREE.Mesh(bannerGeo, bannerMaterials);
+  banner.position.set(cx, topY - bannerHeight * 0.5, z);
   banner.castShadow = true;
+  banner.receiveShadow = true;
   gateGroup.add(banner);
 
-  // Painted snow threshold line conforming to terrain contour
-  const lineSegs = 16;
+  // Painted snow threshold dye line conforming smoothly to terrain contour with zero Z-fighting
+  const lineSegs = 24;
   const linePositions = new Float32Array((lineSegs + 1) * 2 * 3);
   const lineIndices = [];
   for (let i = 0; i <= lineSegs; i += 1) {
     const t = i / lineSegs;
-    const lx = THREE.MathUtils.lerp(leftX, rightX, t);
-    const lyF = getTerrainHeight(lx, z + 0.38) + 0.08;
-    const lyB = getTerrainHeight(lx, z - 0.38) + 0.08;
+    const lx = THREE.MathUtils.lerp(leftX + 0.5, rightX - 0.5, t);
+    const lyF = getTerrainHeight(lx, z + 0.42) + 0.055;
+    const lyB = getTerrainHeight(lx, z - 0.42) + 0.055;
     const base = i * 6;
     linePositions[base] = lx;
     linePositions[base + 1] = lyF;
-    linePositions[base + 2] = z + 0.38;
+    linePositions[base + 2] = z + 0.42;
     linePositions[base + 3] = lx;
     linePositions[base + 4] = lyB;
-    linePositions[base + 5] = z - 0.38;
+    linePositions[base + 5] = z - 0.42;
     if (i < lineSegs) {
       const a = i * 2;
       lineIndices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
@@ -222,20 +352,24 @@ function buildGateArchway({ z, width, height, label, bannerColor, checkered = fa
   const lineMat = new THREE.MeshBasicMaterial({
     color: bannerColor,
     transparent: true,
-    opacity: 0.78,
+    opacity: 0.62,
     side: THREE.DoubleSide,
     depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
   disposables.geometries.push(lineGeo);
   disposables.materials.push(lineMat);
 
   const snowLine = new THREE.Mesh(lineGeo, lineMat);
+  snowLine.renderOrder = 1;
   gateGroup.add(snowLine);
 
   return gateGroup;
 }
 
-function buildCourseVisuals() {
+function buildCourseVisuals(obstacles = null) {
   const group = new THREE.Group();
   group.name = 'DailySlalomCourse';
 
@@ -245,13 +379,15 @@ function buildCourseVisuals() {
     textures: [],
   };
 
-  // Start Gate at z = 0
+  // Start Gate at z = +4
   group.add(
     buildGateArchway({
       z: COURSE_START_Z + 4,
-      width: 15,
-      height: 6.4,
+      width: 16.5,
+      height: 7.2,
+      bannerHeight: 2.35,
       label: 'DOWNRUSH START',
+      badge: '0M',
       bannerColor: '#1e88e5',
       checkered: false,
       disposables,
@@ -260,12 +396,15 @@ function buildCourseVisuals() {
 
   // 3 Checkpoint Split Gates (-750m, -1500m, -2250m)
   CHECKPOINT_ZS.forEach((cpZ, idx) => {
+    const distM = Math.abs(cpZ);
     group.add(
       buildGateArchway({
         z: cpZ,
-        width: 22,
-        height: 6.8,
+        width: 22.5,
+        height: 7.8,
+        bannerHeight: 2.65,
         label: `CHECKPOINT ${idx + 1}`,
+        badge: `${distM}M`,
         bannerColor: idx % 2 === 0 ? '#e53935' : '#1e88e5',
         checkered: false,
         disposables,
@@ -277,9 +416,11 @@ function buildCourseVisuals() {
   group.add(
     buildGateArchway({
       z: COURSE_FINISH_Z,
-      width: 26,
-      height: 8.4,
+      width: 26.0,
+      height: 8.8,
+      bannerHeight: 2.90,
       label: 'FINISH',
+      badge: '3000M',
       bannerColor: '#e53935',
       checkered: true,
       disposables,
@@ -291,17 +432,33 @@ function buildCourseVisuals() {
   let gateIndex = 0;
 
   for (let z = -65; z >= COURSE_FINISH_Z + 65; z -= 72) {
-    if (CHECKPOINT_ZS.some((cpZ) => Math.abs(z - cpZ) < 30)) {
+    if (CHECKPOINT_ZS.some((cpZ) => Math.abs(z - cpZ) < 32)) {
       continue;
     }
 
     const isRed = gateIndex % 2 === 0;
     const centerX = getCourseCenterX(z);
-    const swayOffset = (isRed ? -1 : 1) * 4.5;
-    const gateHalfSpan = 7.6;
+    const swayOffset = (isRed ? -1 : 1) * 4.4;
+    const gateHalfSpan = 7.8;
 
     for (const side of [-1, 1]) {
-      const fx = centerX + swayOffset + side * gateHalfSpan;
+      let fx = centerX + swayOffset + side * gateHalfSpan;
+      // Verify clearance against ramps & boulders; nudge laterally outward if needed so zero poles clip
+      if (obstacles?.isClearOfObstacles) {
+        let clear = obstacles.isClearOfObstacles(fx, z, 2.4, false);
+        if (!clear) {
+          for (const shift of [2.5, 4.5, -2.5]) {
+            const candidate = fx + side * shift;
+            if (Math.abs(candidate - centerX) < 19.5 && obstacles.isClearOfObstacles(candidate, z, 2.4, false)) {
+              fx = candidate;
+              clear = true;
+              break;
+            }
+          }
+        }
+        if (!clear) continue;
+      }
+
       const fy = getTerrainHeight(fx, z);
       slalomEntries.push({ x: fx, y: fy, z, isRed, side });
     }
@@ -313,20 +470,20 @@ function buildCourseVisuals() {
 
   const fabricMaps = getTechFabricMaps();
 
-  // Grounded rubber snow-anchor base + inner/outer twin slalom poles + chevron fabric banner
-  const baseBootGeo = new THREE.CylinderGeometry(0.11, 0.14, 0.42, 8);
-  baseBootGeo.translate(0, 0.08, 0);
+  // Deeply snow-anchored rubber base + inner/outer twin slalom poles + chevron fabric banner
+  const baseBootGeo = new THREE.CylinderGeometry(0.11, 0.145, 0.65, 8);
+  baseBootGeo.translate(0, -0.04, 0);
 
-  const poleGeo = new THREE.CylinderGeometry(0.038, 0.042, 2.85, 8);
-  poleGeo.translate(0, 1.38, 0);
+  const poleGeo = new THREE.CylinderGeometry(0.036, 0.040, 3.15, 8);
+  poleGeo.translate(0, 1.24, 0);
 
-  const outerPoleGeo = new THREE.CylinderGeometry(0.034, 0.038, 2.75, 8);
-  outerPoleGeo.translate(0.92, 1.32, 0);
+  const outerPoleGeo = new THREE.CylinderGeometry(0.034, 0.038, 3.15, 8);
+  outerPoleGeo.translate(0.92, 1.20, 0);
 
   const flagGeo = new THREE.BoxGeometry(0.90, 0.64, 0.024);
-  flagGeo.translate(0.46, 2.24, 0);
+  flagGeo.translate(0.46, 2.26, 0);
 
-  const bootMat = new THREE.MeshStandardMaterial({ color: 0x161f2c, roughness: 0.78, metalness: 0.15 });
+  const bootMat = new THREE.MeshStandardMaterial({ color: 0x161f2c, roughness: 0.80, metalness: 0.14 });
   const redPoleMat = new THREE.MeshPhysicalMaterial({ color: 0xdc322f, roughness: 0.28, clearcoat: 0.6 });
   const bluePoleMat = new THREE.MeshPhysicalMaterial({ color: 0x1877d2, roughness: 0.28, clearcoat: 0.6 });
   const redFlagMat = new THREE.MeshStandardMaterial({
@@ -600,11 +757,12 @@ function buildGhostSkierRig() {
         poseGhostBone('Bip01 Neck', -torsoFwd * 0.34, 0, 0);
         poseGhostBone('Bip01 Head', -torsoFwd * 0.42, 0, 0);
 
-        const armFwd = 0.55 + tuck * 0.55;
-        poseGhostBone('Bip01 L UpperArm', -armFwd, -0.14 * tuck, -0.58);
-        poseGhostBone('Bip01 R UpperArm', -armFwd, 0.14 * tuck, 0.58);
-        poseGhostBone('Bip01 L Forearm', -(0.85 + tuck * 0.75), -0.25, 0.1);
-        poseGhostBone('Bip01 R Forearm', -(0.85 + tuck * 0.75), 0.25, -0.1);
+        const armFwd = 0.58 + tuck * 0.54;
+        const adduct = 0.64 + tuck * 0.14;
+        poseGhostBone('Bip01 L UpperArm', -armFwd, -0.18 - 0.16 * tuck, -adduct);
+        poseGhostBone('Bip01 R UpperArm', -armFwd, 0.18 + 0.16 * tuck, adduct);
+        poseGhostBone('Bip01 L Forearm', -(0.95 + tuck * 0.78), -0.32 - 0.20 * tuck, 0.14);
+        poseGhostBone('Bip01 R Forearm', -(0.95 + tuck * 0.78), 0.32 + 0.20 * tuck, -0.14);
       };
 
       glbGhostPose(0.25);
@@ -781,10 +939,10 @@ function saveGhostEnabled(enabled) {
 // 5. Downrush Daily Game Loop Controller
 // ============================================================================
 
-export function createDailyGame({ scene, skier, ui }) {
+export function createDailyGame({ scene, skier, obstacles = null, ui }) {
   const { date: dailyDate } = getDailySeed();
 
-  const courseVisuals = buildCourseVisuals();
+  const courseVisuals = buildCourseVisuals(obstacles);
   scene.add(courseVisuals.group);
 
   const ghostRig = buildGhostSkierRig();

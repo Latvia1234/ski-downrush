@@ -1528,13 +1528,14 @@ async function loadRealisticSkierGLBAssembly(sunDirection) {
       rec.bone.add(handAnchor);
 
       const pivot = new THREE.Group();
-      pivot.position.set(sideSign * 0.025, -0.025, 0.035);
+      pivot.rotation.order = 'YXZ';
+      pivot.position.set(sideSign * 0.014, -0.020, 0.032);
       handAnchor.add(pivot);
 
       const poleMesh = new THREE.Mesh(singlePole.geometry, singlePole.material);
       poleMesh.castShadow = true;
       poleMesh.receiveShadow = true;
-      poleMesh.scale.setScalar(0.62);
+      poleMesh.scale.setScalar(0.60);
       pivot.add(poleMesh);
       return pivot;
     }
@@ -1620,8 +1621,13 @@ async function loadRealisticSkierGLBAssembly(sunDirection) {
   const FULL_LEG = THIGH_LEN + SHIN_LEN;
 
   /**
-   * Drives the 80-bone Rocketbox skeleton cleanly in character space so knees, torso,
-   * head gaze, arms, and ski poles match every carving, tucking, braking, and jump state.
+   * Drives the 80-bone Rocketbox skeleton cleanly in character space with authentic
+   * alpine skiing biomechanics:
+   * - Start push-off: rhythmic double-pole plant & drive out of the start gate
+   * - Carving/cruising: quiet hands forward in front of hips, poles compact & parallel
+   *   to shins with subtle wrist-driven inside pole-touch at turn initiation
+   * - High-speed downhill tuck: elbows hugging ribs/knees, hands close in front of
+   *   chin, poles tucked straight back tightly under armpits parallel to slope
    */
   function updatePose({
     bendL,
@@ -1634,6 +1640,10 @@ async function loadRealisticSkierGLBAssembly(sunDirection) {
     bumpCompression,
     airExtend,
     grounded,
+    startPushPhase = 0,
+    startPushWeight = 0,
+    poleTouchL = 0,
+    poleTouchR = 0,
   }) {
     const kneeBendL = THREE.MathUtils.clamp(0.42 + bendL * 0.92, 0.20, 1.48);
     const kneeBendR = THREE.MathUtils.clamp(0.42 + bendR * 0.92, 0.20, 1.48);
@@ -1657,14 +1667,19 @@ async function loadRealisticSkierGLBAssembly(sunDirection) {
     poseBoneCharSpace('Bip01 R Calf', kneeBendR, 0, -0.045);
     poseBoneCharSpace('Bip01 R Foot', -(kneeBendR - thighFwdR), 0, 0);
 
+    // Start double-pole torso pump during opening acceleration out of the start gate
+    const pushDrive = Math.sin(startPushPhase); // +1 = reach forward, -1 = push back through
+    const pushTorsoPump = startPushWeight * Math.max(0, -pushDrive) * 0.20;
+
     // Smooth 3-segment alpine torso forward aero tuck & carve counter-rotation
     const totalTorsoFwd =
-      0.32 +
-      tuckAmount * 0.78 +
+      0.34 +
+      tuckAmount * 0.74 +
+      pushTorsoPump +
       landingCompression * 0.20 +
       bumpCompression * 0.08 -
       brakeInput * 0.14 -
-      airExtend * 0.18;
+      airExtend * 0.16;
 
     const counterYaw = carveAngle * 0.12;
     const counterRoll = -carveAngle * 0.08 * (grounded ? 1 : 0.15);
@@ -1679,26 +1694,62 @@ async function loadRealisticSkierGLBAssembly(sunDirection) {
     poseBoneCharSpace('Bip01 Neck', headLift * 0.45, gazeYaw * 0.45, 0);
     poseBoneCharSpace('Bip01 Head', headLift * 0.55, gazeYaw * 0.55, 0);
 
-    // Bring arms in from A-pose into compact World Cup downhill tuck / active carving balance
-    const armOutSpread =
-      Math.abs(carveAngle) * 0.26 + brakeInput * 0.20 + airExtend * 0.46 - tuckAmount * 0.12;
-    const adductBase = 0.58 - armOutSpread;
-    const armFwd = 0.48 + tuckAmount * 0.62 - airExtend * 0.16;
+    // Authentic alpine upper-body & arm posture:
+    // - Carving/cruising: elbows compact & forward, hands quiet in front of hips
+    // - Speed tuck: elbows pinned tight against ribs/knees, fists close in front of chin
+    // - Start push-off: synchronized reach-forward and push-back stroke
+    const pushArmDelta = startPushWeight * pushDrive * 0.48;
+    const pushElbowDelta = startPushWeight * (-pushDrive * 0.28);
 
-    poseBoneCharSpace('Bip01 L Clavicle', 0.06, 0, -0.05);
-    poseBoneCharSpace('Bip01 R Clavicle', 0.06, 0, 0.05);
+    const armSpread =
+      Math.abs(carveAngle) * 0.16 + brakeInput * 0.14 + airExtend * 0.26 - tuckAmount * 0.16;
+    const adductBase = THREE.MathUtils.clamp(0.68 - armSpread, 0.36, 0.86);
 
-    poseBoneCharSpace('Bip01 L UpperArm', -armFwd + carveAngle * 0.08, -0.14 * tuckAmount, -adductBase);
-    poseBoneCharSpace('Bip01 R UpperArm', -armFwd - carveAngle * 0.08, 0.14 * tuckAmount, adductBase);
+    const armFwdBase = 0.52 + tuckAmount * 0.54 + pushArmDelta - airExtend * 0.10;
+    const armFwdL = armFwdBase + carveAngle * 0.06 + poleTouchL * 0.16;
+    const armFwdR = armFwdBase - carveAngle * 0.06 + poleTouchR * 0.16;
 
-    const elbowFlex = 0.78 + tuckAmount * 0.85 - airExtend * 0.30;
-    poseBoneCharSpace('Bip01 L Forearm', -elbowFlex, -0.22 - 0.24 * tuckAmount, 0.10);
-    poseBoneCharSpace('Bip01 R Forearm', -elbowFlex, 0.22 + 0.24 * tuckAmount, -0.10);
+    const shoulderYawIn = 0.10 + tuckAmount * 0.22;
+    poseBoneCharSpace('Bip01 L Clavicle', 0.06 + tuckAmount * 0.05, 0, -0.06);
+    poseBoneCharSpace('Bip01 R Clavicle', 0.06 + tuckAmount * 0.05, 0, 0.06);
 
-    // Undo arm+elbow forward pitch and angle ski poles cleanly down and backward behind hips
-    const poleBackPitch = armFwd + elbowFlex + 0.62 + tuckAmount * 0.48 - airExtend * 0.25;
-    if (polePivotL) polePivotL.rotation.set(poleBackPitch, 0, 0.22);
-    if (polePivotR) polePivotR.rotation.set(poleBackPitch, 0, -0.22);
+    poseBoneCharSpace('Bip01 L UpperArm', -armFwdL, -shoulderYawIn, -adductBase);
+    poseBoneCharSpace('Bip01 R UpperArm', -armFwdR, shoulderYawIn, adductBase);
+
+    const elbowBase = THREE.MathUtils.clamp(
+      0.86 + tuckAmount * 0.72 + pushElbowDelta - airExtend * 0.24,
+      0.32,
+      1.68,
+    );
+    const elbowL = elbowBase - poleTouchL * 0.14;
+    const elbowR = elbowBase - poleTouchR * 0.14;
+
+    // Bring forearms inward in front of hips (carving) and close together near chin (speed tuck)
+    const forearmYawIn = 0.24 + tuckAmount * 0.26 - airExtend * 0.08;
+    poseBoneCharSpace('Bip01 L Forearm', -elbowL, -forearmYawIn, 0.12);
+    poseBoneCharSpace('Bip01 R Forearm', -elbowR, forearmYawIn, -0.12);
+
+    // Exact character-space ski pole alignment:
+    // Net X pitch inherited by handAnchor is (totalTorsoFwd - armFwd - elbow).
+    // Adding (targetTrailAngle - handNetPitchX) places pole shafts at the exact authentic angle:
+    //   ~0.58 rad (33°) down-back parallel to shins when carving
+    //   ~1.44 rad (82°) tucked tightly horizontal straight back under armpits in downhill aero tuck
+    //   sweeping from -0.18 rad (planted) to +1.05 rad (push-through) during start double-pole!
+    const pushPoleTrail = startPushWeight * (-pushDrive * 0.58 + 0.12);
+    const baseTrailAngle = THREE.MathUtils.lerp(0.60, 1.44, tuckAmount) + pushPoleTrail - airExtend * 0.12;
+
+    const trailAngleL = baseTrailAngle - poleTouchL * 0.52;
+    const trailAngleR = baseTrailAngle - poleTouchR * 0.52;
+
+    const polePitchL = trailAngleL + armFwdL + elbowL - totalTorsoFwd;
+    const polePitchR = trailAngleR + armFwdR + elbowR - totalTorsoFwd;
+
+    // Counter-rotate forearm inward yaw so tucked poles run straight back closely along the flanks (zero wide wing splay!)
+    const poleCounterYaw = (shoulderYawIn + forearmYawIn) * 0.82;
+    const subtleSplay = THREE.MathUtils.lerp(0.08, 0.04, tuckAmount);
+
+    if (polePivotL) polePivotL.rotation.set(polePitchL, poleCounterYaw, subtleSplay);
+    if (polePivotR) polePivotR.rotation.set(polePitchR, -poleCounterYaw, -subtleSplay);
   }
 
   function dispose() {
@@ -1723,21 +1774,181 @@ async function loadRealisticSkierGLBAssembly(sunDirection) {
 }
 
 // ============================================================================
-// 3. Deep Carved Dual Ski Tracks (4-Strip Recessed Groove + Raised Snow Rims)
+// 3. AAA Photorealistic Carved Dual Ski Tracks
+//    (Sun-Lit Sculpted Snow Trench + Asymmetric Displaced Powder Berms)
 // ============================================================================
 
-function createSingleSkiTrail(maxPoints = 300) {
-  const vertsPerSample = 4;
+function createSkiTrailShaderMaterial(sunDirection) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uSunDir: { value: sunDirection.clone().normalize() },
+      uFogColor: { value: new THREE.Color(0xc2d8ef) },
+      uFogDensity: { value: 0.00225 },
+    },
+    vertexShader: /* glsl */ `
+      attribute vec3 aSurfNormal;
+      attribute vec3 aTrackRight;
+      attribute vec4 aTrackMeta; // x: crossV (0..1), y: distM, z: intensity/alpha, w: carveAsym (-1..+1)
+
+      varying vec3 vWorldPos;
+      varying vec3 vSurfNormal;
+      varying vec3 vTrackRight;
+      varying vec4 vMeta;
+
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vSurfNormal = normalize(mat3(modelMatrix) * aSurfNormal);
+        vTrackRight = normalize(mat3(modelMatrix) * aTrackRight);
+        vMeta = aTrackMeta;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uSunDir;
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+
+      varying vec3 vWorldPos;
+      varying vec3 vSurfNormal;
+      varying vec3 vTrackRight;
+      varying vec4 vMeta;
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(127.1, 311.7));
+        p += dot(p, p + 34.53);
+        return fract(p.x * p.y);
+      }
+
+      float valueNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+
+      void main() {
+        float v = vMeta.x;        // 0 = outer left berm edge .. 0.5 = trench center .. 1 = outer right berm edge
+        float distM = vMeta.y;    // distance traveled along ski track in meters
+        float fadeAlpha = vMeta.z;
+        float carveAsym = vMeta.w; // signed carve load (-1..+1)
+
+        if (fadeAlpha <= 0.005) discard;
+
+        // Organic displaced snow clump grain breaks up geometric ribbon edges completely
+        float clumpNoise = valueNoise(vec2(v * 7.0, distM * 2.8)) * 0.65 +
+          valueNoise(vec2(v * 18.0 + 3.1, distM * 7.5)) * 0.35;
+        float fineGrain = valueNoise(vec2(v * 42.0, distM * 14.0));
+
+        // Soft outer powder feathering with natural granular raggedness
+        float edgeJitter = (clumpNoise - 0.5) * 0.14;
+        float outerMask = smoothstep(0.02, 0.18, v + edgeJitter) *
+          (1.0 - smoothstep(0.82, 0.98, v - edgeJitter));
+        if (outerMask <= 0.01) discard;
+
+        // Asymmetric berm prominence: hard carving piles a taller displaced snow ridge on the downhill outside edge
+        float leftBermBoost = 1.0 + max(0.0, carveAsym) * 0.65;
+        float rightBermBoost = 1.0 + max(0.0, -carveAsym) * 0.65;
+
+        // Cross-section profile: raised outer powder berms + crisp cut ski-edge walls + compacted flat groove floor
+        float inGroove = smoothstep(0.27, 0.35, v) * (1.0 - smoothstep(0.65, 0.73, v));
+        float leftBerm = exp(-pow((v - 0.21) / 0.11, 2.0)) * leftBermBoost;
+        float rightBerm = exp(-pow((v - 0.79) / 0.11, 2.0)) * rightBermBoost;
+        float leftCutWall = exp(-pow((v - 0.32) / 0.045, 2.0));
+        float rightCutWall = exp(-pow((v - 0.68) / 0.045, 2.0));
+
+        // Signed lateral slope across the trench profile (positive tilts normal right, negative tilts normal left)
+        float slopeProfile =
+          -smoothstep(0.04, 0.20, v) * (1.0 - smoothstep(0.20, 0.29, v)) * 0.75 * leftBermBoost +
+          leftCutWall * 1.45 * leftBermBoost -
+          rightCutWall * 1.45 * rightBermBoost +
+          smoothstep(0.71, 0.80, v) * (1.0 - smoothstep(0.80, 0.96, v)) * 0.75 * rightBermBoost;
+
+        // Longitudinal ski-base / metal-edge micro-striations inside the compacted groove
+        float baseStriation = (sin(v * 68.0) * 0.5 + 0.5) * 0.45 + (fineGrain - 0.5) * 0.55;
+        float bermClumpSlope = (clumpNoise - 0.5) * (leftBerm + rightBerm) * 0.85;
+
+        vec3 N = normalize(vSurfNormal);
+        vec3 R = normalize(vTrackRight);
+        vec3 carvedN = normalize(N + R * (slopeProfile * 0.62 + bermClumpSlope * 0.35));
+
+        float sunDot = dot(carvedN, uSunDir);
+        float baseSunDot = dot(N, uSunDir);
+        float sunLit = smoothstep(-0.18, 0.62, sunDot);
+
+        // Recessed ambient occlusion inside the carved trench (deepest right along the cut edge walls)
+        float trenchAO = 1.0 - inGroove * 0.42 - (leftCutWall + rightCutWall) * 0.26;
+
+        // Photorealistic alpine snow palette: cool glacial-blue recessed groove vs crisp sunlit golden berm crests
+        vec3 grooveShadowCol = vec3(0.42, 0.58, 0.84);
+        vec3 packedFloorCol = vec3(0.68, 0.79, 0.94);
+        vec3 sunlitBermCol = vec3(1.03, 0.99, 0.94);
+        vec3 shadedBermCol = vec3(0.62, 0.74, 0.94);
+
+        vec3 bermCol = mix(shadedBermCol, sunlitBermCol, sunLit);
+        vec3 floorCol = mix(grooveShadowCol, packedFloorCol, smoothstep(-0.08, 0.52, baseSunDot));
+        floorCol *= 0.92 + baseStriation * 0.14;
+
+        // Crisp dark-blue sheared edge rail lines where the steel ski edges slice cleanly through snow
+        float edgeRail = max(leftCutWall, rightCutWall);
+        vec3 trackCol = mix(bermCol, floorCol, inGroove);
+        trackCol = mix(trackCol, grooveShadowCol * 0.82, edgeRail * (1.0 - sunLit * 0.55) * 0.68);
+        trackCol *= mix(0.76, 1.06, trenchAO);
+
+        // Subtle compacted ice-sheen specular highlight inside the ski glide groove & sunlit berm crests
+        vec3 viewDir = normalize(cameraPosition - vWorldPos);
+        vec3 halfVec = normalize(uSunDir + viewDir);
+        float glideSpec = pow(max(dot(carvedN, halfVec), 0.0), 42.0) * inGroove * smoothstep(0.05, 0.45, sunDot);
+        float crystalGlint = pow(max(dot(carvedN, halfVec), 0.0), 90.0) *
+          smoothstep(0.68, 0.96, fineGrain) * (leftBerm + rightBerm) * 0.55;
+        trackCol += vec3(1.08, 1.00, 0.88) * (glideSpec * 0.32 + crystalGlint * 0.45);
+
+        // Visibility mask: strongest in the recessed groove & raised displaced powder ridges
+        float presence = clamp(
+          inGroove * 0.92 +
+          edgeRail * 0.95 +
+          (leftBerm + rightBerm) * (0.46 + clumpNoise * 0.28),
+          0.0,
+          1.0
+        );
+        float alpha = outerMask * presence * fadeAlpha;
+
+        // Exponential fog match with scene FogExp2 so far ski tracks blend seamlessly into alpine mist
+        float camDist = length(cameraPosition - vWorldPos);
+        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * camDist * camDist);
+        trackCol = mix(trackCol, uFogColor, clamp(fogFactor, 0.0, 1.0));
+        alpha *= 1.0 - smoothstep(140.0, 260.0, camDist);
+
+        gl_FragColor = vec4(trackCol, clamp(alpha, 0.0, 0.94));
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -2.5,
+    polygonOffsetUnits: -3.0,
+  });
+}
+
+function createSingleSkiTrail(material, maxPoints = 640) {
+  const vertsPerSample = 6;
   const vertexCount = maxPoints * vertsPerSample;
   const positions = new Float32Array(vertexCount * 3);
-  const colors = new Float32Array(vertexCount * 4);
-  const indices = new Uint16Array((maxPoints - 1) * 18);
+  const surfNormals = new Float32Array(vertexCount * 3);
+  const trackRights = new Float32Array(vertexCount * 3);
+  const trackMeta = new Float32Array(vertexCount * 4);
+  const indices = new Uint16Array((maxPoints - 1) * (vertsPerSample - 1) * 6);
 
   let ptr = 0;
   for (let i = 0; i < maxPoints - 1; i += 1) {
     const a = i * vertsPerSample;
     const b = (i + 1) * vertsPerSample;
-    for (let strip = 0; strip < 3; strip += 1) {
+    for (let strip = 0; strip < vertsPerSample - 1; strip += 1) {
       const a0 = a + strip;
       const a1 = a0 + 1;
       const b0 = b + strip;
@@ -1754,47 +1965,66 @@ function createSingleSkiTrail(maxPoints = 300) {
   const geometry = new THREE.BufferGeometry();
   const posAttr = new THREE.BufferAttribute(positions, 3);
   posAttr.setUsage(THREE.DynamicDrawUsage);
-  const colAttr = new THREE.BufferAttribute(colors, 4);
-  colAttr.setUsage(THREE.DynamicDrawUsage);
+  const normAttr = new THREE.BufferAttribute(surfNormals, 3);
+  normAttr.setUsage(THREE.DynamicDrawUsage);
+  const rightAttr = new THREE.BufferAttribute(trackRights, 3);
+  rightAttr.setUsage(THREE.DynamicDrawUsage);
+  const metaAttr = new THREE.BufferAttribute(trackMeta, 4);
+  metaAttr.setUsage(THREE.DynamicDrawUsage);
 
   geometry.setAttribute('position', posAttr);
-  geometry.setAttribute('color', colAttr);
+  geometry.setAttribute('aSurfNormal', normAttr);
+  geometry.setAttribute('aTrackRight', rightAttr);
+  geometry.setAttribute('aTrackMeta', metaAttr);
   geometry.setIndex(new THREE.BufferAttribute(indices, 1));
-
-  const material = new THREE.MeshBasicMaterial({
-    vertexColors: true,
-    transparent: true,
-    opacity: 0.92,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  });
 
   const mesh = new THREE.Mesh(geometry, material);
   mesh.frustumCulled = false;
   mesh.renderOrder = 2;
 
+  // Cross-section lateral stations across each ski trench (0 = left outer powder .. 1 = right outer powder)
+  const crossV = [0.0, 0.21, 0.34, 0.66, 0.79, 1.0];
+  const crossSpan = [-2.05, -1.18, -0.58, 0.58, 1.18, 2.05];
+
   const samples = [];
+  let totalDist = 0;
+  let lastX = 0;
+  let lastZ = 0;
+  let hasLast = false;
 
   function clear() {
     samples.length = 0;
+    totalDist = 0;
+    hasLast = false;
     geometry.setDrawRange(0, 0);
   }
 
-  function pushSample(centerPos, rightVec, normalVec, halfWidth, intensity, isBreak = false) {
+  function pushSample(centerPos, rightVec, normalVec, halfWidth, intensity, carveAsym = 0, isBreak = false) {
+    if (!isBreak && hasLast) {
+      totalDist += Math.hypot(centerPos.x - lastX, centerPos.z - lastZ);
+    }
+    if (!isBreak) {
+      lastX = centerPos.x;
+      lastZ = centerPos.z;
+      hasLast = true;
+    } else {
+      hasLast = false;
+    }
+
     samples.push({
-      x: centerPos.x + normalVec.x * 0.048,
-      y: centerPos.y + normalVec.y * 0.048,
-      z: centerPos.z + normalVec.z * 0.048,
+      x: centerPos.x + normalVec.x * 0.032,
+      y: centerPos.y + normalVec.y * 0.032,
+      z: centerPos.z + normalVec.z * 0.032,
       nx: normalVec.x,
       ny: normalVec.y,
       nz: normalVec.z,
-      rx: rightVec.x * (isBreak ? 0 : halfWidth),
-      ry: rightVec.y * (isBreak ? 0 : halfWidth),
-      rz: rightVec.z * (isBreak ? 0 : halfWidth),
+      rxDir: rightVec.x,
+      ryDir: rightVec.y,
+      rzDir: rightVec.z,
+      halfWidth: isBreak ? 0 : halfWidth,
       intensity: isBreak ? 0 : intensity,
+      carveAsym: isBreak ? 0 : carveAsym,
+      distM: totalDist,
       isBreak,
     });
 
@@ -1808,80 +2038,61 @@ function createSingleSkiTrail(maxPoints = 300) {
 
     for (let i = 0; i < len; i += 1) {
       const s = samples[i];
-      const vBase = i * 12;
-      const cBase = i * 16;
-
-      const lipLift = s.isBreak ? 0 : 0.048 * s.intensity;
-      const grooveDepth = s.isBreak ? 0 : -0.016;
-
-      positions[vBase + 0] = s.x - s.rx * 1.65 + s.nx * lipLift;
-      positions[vBase + 1] = s.y - s.ry * 1.65 + s.ny * lipLift;
-      positions[vBase + 2] = s.z - s.rz * 1.65 + s.nz * lipLift;
-
-      positions[vBase + 3] = s.x - s.rx * 0.62 + s.nx * grooveDepth;
-      positions[vBase + 4] = s.y - s.ry * 0.62 + s.ny * grooveDepth;
-      positions[vBase + 5] = s.z - s.rz * 0.62 + s.nz * grooveDepth;
-
-      positions[vBase + 6] = s.x + s.rx * 0.62 + s.nx * grooveDepth;
-      positions[vBase + 7] = s.y + s.ry * 0.62 + s.ny * grooveDepth;
-      positions[vBase + 8] = s.z + s.rz * 0.62 + s.nz * grooveDepth;
-
-      positions[vBase + 9] = s.x + s.rx * 1.65 + s.nx * lipLift;
-      positions[vBase + 10] = s.y + s.ry * 1.65 + s.ny * lipLift;
-      positions[vBase + 11] = s.z + s.rz * 1.65 + s.nz * lipLift;
-
       const ageRatio = i / (len - 1);
-      const tailFade = Math.min(1, ageRatio * 4.0);
+      const tailFade = Math.min(1, ageRatio * 5.0);
       const prevBreak = i > 0 && samples[i - 1].isBreak;
       const nextBreak = i < len - 1 && samples[i + 1].isBreak;
       const alpha = s.isBreak || prevBreak || nextBreak ? 0 : tailFade * s.intensity;
 
-      const lipR = 0.99;
-      const lipG = 0.98;
-      const lipB = 0.96;
-      const lipA = alpha * 0.45;
+      // Subtle 3D relief: displaced snow berms lift slightly above slope; trench sits tightly flush
+      const leftBermLift = s.isBreak ? 0 : (0.042 + Math.max(0, s.carveAsym) * 0.038) * s.intensity;
+      const rightBermLift = s.isBreak ? 0 : (0.042 + Math.max(0, -s.carveAsym) * 0.038) * s.intensity;
+      const lifts = [0.004, leftBermLift, -0.006, -0.006, rightBermLift, 0.004];
 
-      const trR = 0.28;
-      const trG = 0.42;
-      const trB = 0.68;
+      for (let k = 0; k < vertsPerSample; k += 1) {
+        const idx = i * vertsPerSample + k;
+        const v3 = idx * 3;
+        const v4 = idx * 4;
+        const offset = crossSpan[k] * s.halfWidth;
+        const lift = lifts[k];
 
-      colors[cBase + 0] = lipR;
-      colors[cBase + 1] = lipG;
-      colors[cBase + 2] = lipB;
-      colors[cBase + 3] = lipA;
+        positions[v3] = s.x + s.rxDir * offset + s.nx * lift;
+        positions[v3 + 1] = s.y + s.ryDir * offset + s.ny * lift;
+        positions[v3 + 2] = s.z + s.rzDir * offset + s.nz * lift;
 
-      colors[cBase + 4] = trR;
-      colors[cBase + 5] = trG;
-      colors[cBase + 6] = trB;
-      colors[cBase + 7] = alpha;
+        surfNormals[v3] = s.nx;
+        surfNormals[v3 + 1] = s.ny;
+        surfNormals[v3 + 2] = s.nz;
 
-      colors[cBase + 8] = trR;
-      colors[cBase + 9] = trG;
-      colors[cBase + 10] = trB;
-      colors[cBase + 11] = alpha;
+        trackRights[v3] = s.rxDir;
+        trackRights[v3 + 1] = s.ryDir;
+        trackRights[v3 + 2] = s.rzDir;
 
-      colors[cBase + 12] = lipR;
-      colors[cBase + 13] = lipG;
-      colors[cBase + 14] = lipB;
-      colors[cBase + 15] = lipA;
+        trackMeta[v4] = crossV[k];
+        trackMeta[v4 + 1] = s.distM;
+        trackMeta[v4 + 2] = alpha;
+        trackMeta[v4 + 3] = s.carveAsym;
+      }
     }
 
     posAttr.needsUpdate = true;
-    colAttr.needsUpdate = true;
-    geometry.setDrawRange(0, (len - 1) * 18);
+    normAttr.needsUpdate = true;
+    rightAttr.needsUpdate = true;
+    metaAttr.needsUpdate = true;
+    geometry.setDrawRange(0, (len - 1) * (vertsPerSample - 1) * 6);
   }
 
   function dispose() {
     geometry.dispose();
-    material.dispose();
   }
 
   return { mesh, pushSample, clear, dispose };
 }
 
-function createDualSkiTrails() {
-  const left = createSingleSkiTrail(300);
-  const right = createSingleSkiTrail(300);
+function createDualSkiTrails(sunDirection, obstacles = null) {
+  const sharedMat = createSkiTrailShaderMaterial(sunDirection);
+  const left = createSingleSkiTrail(sharedMat, 640);
+  const right = createSingleSkiTrail(sharedMat, 640);
   const group = new THREE.Group();
   group.name = 'SkiCarveTrails';
   group.add(left.mesh, right.mesh);
@@ -1891,38 +2102,52 @@ function createDualSkiTrails() {
   const tmpLeft = new THREE.Vector3();
   const tmpRight = new THREE.Vector3();
 
-  function update(skierPos, rightVec, normalVec, grounded, carveStrength, brakeStrength, rampBoost = 0) {
+  function sampleSurfaceY(x, z, fallbackRampBoost) {
+    const base = getTerrainHeight(x, z);
+    if (obstacles?.sampleRamp) {
+      const hit = obstacles.sampleRamp(x, z);
+      if (hit) return base + hit.heightBoost;
+    }
+    return base + fallbackRampBoost;
+  }
+
+  function update(skierPos, rightVec, normalVec, grounded, carveAngleSigned, brakeStrength, rampBoost = 0) {
     if (!grounded) {
       if (wasGrounded) {
-        tmpLeft.copy(skierPos).addScaledVector(rightVec, -0.185);
-        tmpRight.copy(skierPos).addScaledVector(rightVec, 0.185);
-        left.pushSample(tmpLeft, rightVec, normalVec, 0, 0, true);
-        right.pushSample(tmpRight, rightVec, normalVec, 0, 0, true);
+        tmpLeft.copy(skierPos).addScaledVector(rightVec, -0.175);
+        tmpRight.copy(skierPos).addScaledVector(rightVec, 0.175);
+        left.pushSample(tmpLeft, rightVec, normalVec, 0, 0, 0, true);
+        right.pushSample(tmpRight, rightVec, normalVec, 0, 0, 0, true);
         wasGrounded = false;
       }
       return;
     }
 
     const distSq = skierPos.distanceToSquared(lastSamplePos);
-    if (wasGrounded && distSq < 0.24) return;
+    if (wasGrounded && distSq < 0.14) return;
 
     lastSamplePos.copy(skierPos);
-    const edgeLoad = Math.min(1, carveStrength * 0.9 + brakeStrength * 0.95);
-    const halfWidth = 0.095 + edgeLoad * 0.135;
-    const intensity = 0.60 + edgeLoad * 0.36;
+    const absCarve = Math.abs(carveAngleSigned);
+    const edgeLoad = Math.min(1, absCarve * 0.95 + brakeStrength * 1.05);
+    // Realistic carving ski width (~11cm straight glide -> ~24cm sheared trench on hard carve/brake)
+    const halfWidth = 0.068 + edgeLoad * 0.115;
+    const intensity = 0.72 + edgeLoad * 0.28;
+    const carveAsym = THREE.MathUtils.clamp(carveAngleSigned * 1.25, -1, 1);
 
-    tmpLeft.copy(skierPos).addScaledVector(rightVec, -0.185);
-    tmpRight.copy(skierPos).addScaledVector(rightVec, 0.185);
-    tmpLeft.y = getTerrainHeight(tmpLeft.x, tmpLeft.z) + rampBoost;
-    tmpRight.y = getTerrainHeight(tmpRight.x, tmpRight.z) + rampBoost;
+    // Slight snowplow tail spread when braking
+    const skiHalfStance = 0.175 + brakeStrength * 0.06;
+    tmpLeft.copy(skierPos).addScaledVector(rightVec, -skiHalfStance);
+    tmpRight.copy(skierPos).addScaledVector(rightVec, skiHalfStance);
+    tmpLeft.y = sampleSurfaceY(tmpLeft.x, tmpLeft.z, rampBoost);
+    tmpRight.y = sampleSurfaceY(tmpRight.x, tmpRight.z, rampBoost);
 
     if (!wasGrounded) {
-      left.pushSample(tmpLeft, rightVec, normalVec, 0, 0, true);
-      right.pushSample(tmpRight, rightVec, normalVec, 0, 0, true);
+      left.pushSample(tmpLeft, rightVec, normalVec, 0, 0, 0, true);
+      right.pushSample(tmpRight, rightVec, normalVec, 0, 0, 0, true);
     }
 
-    left.pushSample(tmpLeft, rightVec, normalVec, halfWidth, intensity, false);
-    right.pushSample(tmpRight, rightVec, normalVec, halfWidth, intensity, false);
+    left.pushSample(tmpLeft, rightVec, normalVec, halfWidth, intensity, carveAsym, false);
+    right.pushSample(tmpRight, rightVec, normalVec, halfWidth, intensity, carveAsym, false);
     wasGrounded = true;
   }
 
@@ -1936,6 +2161,7 @@ function createDualSkiTrails() {
   function dispose() {
     left.dispose();
     right.dispose();
+    sharedMat.dispose();
   }
 
   return { group, update, clear, dispose };
@@ -2245,7 +2471,7 @@ export function createSkier(
   { obstacles = null, forest = null } = {},
 ) {
   const rig = buildSkierRig(sunDirection);
-  const trails = createDualSkiTrails();
+  const trails = createDualSkiTrails(sunDirection, obstacles);
   const spray = createSnowSpray(720);
   const contactShadow = createSkierContactShadow();
 
@@ -2278,6 +2504,11 @@ export function createSkier(
   let finished = false;
   let finishTime = 0;
   let maxSpeedKmh = 0;
+
+  // Authentic alpine pole-plant & start double-pole push-off animation state
+  let poleTouchL = 0;
+  let poleTouchR = 0;
+  let lastTurnSide = 0;
 
   // Ramp jump & obstacle collision state
   let onRamp = false;
@@ -2315,7 +2546,7 @@ export function createSkier(
     coyoteTimer = 0.12;
     airTime = 0;
     carveAngle = 0;
-    tuckAmount = 0.25;
+    tuckAmount = 0.12;
     landingCompression = 0;
     landingCompVel = 0;
     bumpCompressionL = 0;
@@ -2325,6 +2556,9 @@ export function createSkier(
     finished = false;
     finishTime = 0;
     maxSpeedKmh = 0;
+    poleTouchL = 0;
+    poleTouchR = 0;
+    lastTurnSide = 0;
 
     onRamp = false;
     currentRampBoost = 0;
@@ -2343,8 +2577,9 @@ export function createSkier(
   }
 
   /**
-   * Drives the 12-bone skeleton with smooth two-bone analytical leg IK,
-   * fluid spine/chest aero tuck, natural head gaze, and balanced ski poles.
+   * Drives both the fallback 12-bone skeleton and the 80-bone GLB Rocketbox rig
+   * with authentic alpine skiing posture, start double-pole push-off, turn pole-touch,
+   * and tight World Cup downhill aero tuck.
    */
   function updateRigPose(dt, steerInput, brakeInput, speed) {
     rig.root.position.copy(pos);
@@ -2368,9 +2603,32 @@ export function createSkier(
       1 - Math.exp(-dt * 12),
     );
 
-    const speedFactor = THREE.MathUtils.clamp((speed - 10) / 24, 0, 1);
+    // Rhythmic opening start double-pole push-off (first 1.85s after start)
+    let startPushWeight = 0;
+    let startPushPhase = 0;
+    if (grounded && !paused && runTime > 0.02 && runTime < 1.85 && brakeInput < 0.2) {
+      const rampIn = THREE.MathUtils.smoothstep(runTime, 0.02, 0.16);
+      const rampOut = 1.0 - THREE.MathUtils.smoothstep(runTime, 1.32, 1.85);
+      startPushWeight = rampIn * rampOut;
+      startPushPhase = runTime * Math.PI * 2.25;
+    }
+
+    // Subtle inside-hand timing pole touch when initiating a carve into a new turn
+    const turnSide = Math.abs(steerInput) > 0.34 && grounded && tuckAmount < 0.65 ? Math.sign(steerInput) : 0;
+    if (turnSide !== 0 && turnSide !== lastTurnSide && startPushWeight < 0.2) {
+      if (turnSide < 0) poleTouchL = 1.0; // Turning left -> brief left pole touch
+      else poleTouchR = 1.0; // Turning right -> brief right pole touch
+      lastTurnSide = turnSide;
+    } else if (Math.abs(steerInput) < 0.14) {
+      lastTurnSide = 0;
+    }
+    const touchDecay = Math.exp(-dt * 8.5);
+    poleTouchL *= touchDecay;
+    poleTouchR *= touchDecay;
+
+    const speedFactor = THREE.MathUtils.clamp((speed - 11.5) / 22.5, 0, 1);
     const straightness = 1 - THREE.MathUtils.clamp(Math.abs(carveAngle) * 1.35 + brakeInput * 1.4, 0, 1);
-    const targetTuck = grounded && !onRamp ? speedFactor * straightness : 0;
+    const targetTuck = grounded && !onRamp ? speedFactor * straightness * (1 - startPushWeight * 0.85) : 0;
     tuckAmount = THREE.MathUtils.lerp(tuckAmount, targetTuck, 1 - Math.exp(-dt * 6.5));
 
     const springForce = -95.0 * landingCompression - 14.0 * landingCompVel;
@@ -2458,44 +2716,46 @@ export function createSkier(
     applyLegBoneIK(rig.hipLBone, rig.kneeLBone, legSpanL);
     applyLegBoneIK(rig.hipRBone, rig.kneeRBone, legSpanR);
 
-    // Smooth two-segment spine + chest forward tuck (zero rigid hinge crease!)
+    // Smooth two-segment spine + chest forward tuck (fallback procedural rig)
+    const pushDrive = Math.sin(startPushPhase);
     const totalTorsoPitch = -(
-      0.28 +
-      tuckAmount * 0.86 +
+      0.30 +
+      tuckAmount * 0.80 +
+      startPushWeight * Math.max(0, -pushDrive) * 0.18 +
       landingCompression * 0.24 +
       (bumpCompressionL + bumpCompressionR) * 0.07 -
       brakeInput * 0.16 -
-      airExtend * 0.20
+      airExtend * 0.18
     );
     rig.spineBone.rotation.set(totalTorsoPitch * 0.48, -carveAngle * 0.12, carveAngle * 0.11 * (grounded ? 1 : 0.1));
     rig.chestBone.rotation.set(totalTorsoPitch * 0.52, -carveAngle * 0.14, carveAngle * 0.11 * (grounded ? 1 : 0.1));
 
-    // Neck & helmet track smoothly down the fall line even in full speed tuck
     rig.neckBone.rotation.set(-totalTorsoPitch * 0.78 - 0.06, -steerInput * 0.18, 0);
 
-    // Seamless skinned arms & World Cup bent downhill poles
-    const baseSpread =
-      0.16 + Math.abs(carveAngle) * 0.34 + brakeInput * 0.24 + airExtend * 0.52 - tuckAmount * 0.10;
-    const armForward = 0.42 + tuckAmount * 0.76 - airExtend * 0.18;
-
-    rig.shoulderLBone.rotation.set(
-      armForward - carveAngle * 0.12,
-      0,
-      -(baseSpread + Math.max(0, -carveAngle) * 0.14),
+    // Compact alpine arms & tucked poles on fallback procedural rig
+    const baseSpread = THREE.MathUtils.clamp(
+      0.10 + Math.abs(carveAngle) * 0.18 + brakeInput * 0.14 + airExtend * 0.26 - tuckAmount * 0.08,
+      0.03,
+      0.42,
     );
-    rig.shoulderRBone.rotation.set(
-      armForward + carveAngle * 0.12,
-      0,
-      baseSpread + Math.max(0, carveAngle) * 0.14,
+    const armForward = 0.50 + tuckAmount * 0.58 + startPushWeight * pushDrive * 0.42 - airExtend * 0.12;
+
+    rig.shoulderLBone.rotation.set(armForward - carveAngle * 0.08 + poleTouchL * 0.14, 0, -baseSpread);
+    rig.shoulderRBone.rotation.set(armForward + carveAngle * 0.08 + poleTouchR * 0.14, 0, baseSpread);
+
+    const elbowBend = THREE.MathUtils.clamp(
+      0.86 + tuckAmount * 0.74 - startPushWeight * pushDrive * 0.24 - airExtend * 0.24,
+      0.32,
+      1.68,
     );
+    rig.elbowLBone.rotation.set(elbowBend, 0.22 + 0.22 * tuckAmount, 0.12);
+    rig.elbowRBone.rotation.set(elbowBend, -(0.22 + 0.22 * tuckAmount), -0.12);
 
-    const elbowBend = 0.74 + tuckAmount * 0.92 - airExtend * 0.34;
-    rig.elbowLBone.rotation.set(elbowBend, 0.20 * tuckAmount, 0.14);
-    rig.elbowRBone.rotation.set(elbowBend, -0.20 * tuckAmount, -0.14);
-
-    const poleBackAngle = -(armForward + elbowBend + 0.52 + tuckAmount * 0.42 - airExtend * 0.30);
-    rig.poleL.rotation.set(poleBackAngle, 0, -0.12);
-    rig.poleR.rotation.set(poleBackAngle, 0, 0.12);
+    const targetTrail = THREE.MathUtils.lerp(0.60, 1.42, tuckAmount) + startPushWeight * (-pushDrive * 0.54);
+    const poleBackAngleL = -(targetTrail - poleTouchL * 0.45 + armForward + elbowBend + totalTorsoPitch);
+    const poleBackAngleR = -(targetTrail - poleTouchR * 0.45 + armForward + elbowBend + totalTorsoPitch);
+    rig.poleL.rotation.set(poleBackAngleL, 0, -0.05);
+    rig.poleR.rotation.set(poleBackAngleR, 0, 0.05);
 
     const glbRig = rig.getGlbRig();
     if (glbRig) {
@@ -2510,6 +2770,10 @@ export function createSkier(
         bumpCompression: (bumpCompressionL + bumpCompressionR) * 0.5,
         airExtend,
         grounded,
+        startPushPhase,
+        startPushWeight,
+        poleTouchL,
+        poleTouchR,
       });
     }
   }
@@ -2606,15 +2870,22 @@ export function createSkier(
       vel.set(vx, tangentVy, vz);
 
       if (wantsJump) {
-        const speedBoost = Math.min(nextFwd * 0.14, 3.6);
-        const rampBonus = onRamp ? Math.max(3.0, lastRampLaunchPower * 0.55) : 0;
-        vel.y = Math.max(vel.y, 0) + 9.4 + speedBoost + rampBonus;
+        if (onRamp) {
+          // Pressing jump actively on a snow kicker boosts launch smoothly into Big Air
+          const rampLaunch = Math.max(7.6, lastRampLaunchPower * 0.88);
+          vel.y = Math.max(vel.y, 0) + rampLaunch;
+          bigAirActive = true;
+          spray.emitLandingBurst(pos, right, vel, 0.90);
+        } else {
+          // Authentic athletic ski ollie (~0.62–0.74m peak height above descending snow slope)
+          const hopImpulse = 5.9 + Math.min(nextFwd * 0.03, 0.8);
+          vel.y = vel.y + hopImpulse;
+          spray.emitLandingBurst(pos, right, vel, 0.42);
+        }
         grounded = false;
         onRamp = false;
         coyoteTimer = 0;
         airTime = 0.02;
-        if (rampBonus > 0) bigAirActive = true;
-        spray.emitLandingBurst(pos, right, vel, rampBonus > 0 ? 0.95 : 0.55);
       }
     } else {
       coyoteTimer = Math.max(0, coyoteTimer - dt);
@@ -2624,7 +2895,7 @@ export function createSkier(
 
       if (wantsJump && coyoteTimer > 0) {
         const spd = Math.hypot(vel.x, vel.z);
-        vel.y = Math.max(vel.y, 0) + 9.4 + Math.min(spd * 0.14, 3.6);
+        vel.y = vel.y + 5.8 + Math.min(spd * 0.03, 0.75);
         coyoteTimer = 0;
       }
 
@@ -2743,7 +3014,7 @@ export function createSkier(
     if (speedKmh > maxSpeedKmh) maxSpeedKmh = speedKmh;
 
     updateRigPose(dt, steerInput, brakeInput, speed);
-    trails.update(pos, right, smoothNormal, grounded, Math.abs(carveAngle), brakeInput, currentRampBoost);
+    trails.update(pos, right, smoothNormal, grounded, carveAngle, brakeInput, currentRampBoost);
     spray.update(dt, pos, fwd, right, vel, grounded, speed, carveAngle, brakeInput);
 
     focusPoint.set(pos.x + fwd.x * 8, pos.y, pos.z + fwd.z * 8);

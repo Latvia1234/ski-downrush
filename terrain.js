@@ -480,18 +480,29 @@ export function getTerrainSlopeDegrees(x, z) {
 }
 
 // ============================================================================
-// High-Detail Close-Up PBR Snow & >30° Stratified Granite Cliff Material
+// High-Detail Close-Up PBR Snow, Groomed Corduroy & Stratified Granite Material
 // ============================================================================
 
-function createAlpineSnowMaterial(sunDirection) {
+export function createAlpineSnowMaterial(sunDirection, options = {}) {
+  const { isRamp = false, isSnowDrift = false } = options;
   const { snow, rock } = getHighResTerrainTextures();
 
   const material = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.44,
+    roughness: isRamp ? 0.40 : 0.44,
     metalness: 0.03,
     envMapIntensity: 0.92,
+    polygonOffset: isRamp || isSnowDrift,
+    polygonOffsetFactor: isRamp ? -1.5 : isSnowDrift ? -1.0 : 0,
+    polygonOffsetUnits: isRamp ? -2.0 : isSnowDrift ? -1.5 : 0,
   });
+
+  const cacheKey = isRamp
+    ? 'alpine-snow-ramp-v2'
+    : isSnowDrift
+      ? 'alpine-snow-drift-v2'
+      : 'alpine-snow-terrain-v2';
+  material.customProgramCacheKey = () => cacheKey;
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uSunDir = { value: sunDirection.clone().normalize() };
@@ -506,23 +517,141 @@ function createAlpineSnowMaterial(sunDirection) {
     shader.uniforms.uRockNormal = { value: rock.normalMap };
     shader.uniforms.uRockRough = { value: rock.roughnessMap };
 
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        attribute float aCurvature;
+    const extraVertDecl = isRamp
+      ? `varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+        varying vec2 vRampUv;
+        varying float vCurvature;
+        varying float vPisteMask;
+        varying vec2 vCourseCoord;`
+      : isSnowDrift
+        ? `varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+        varying float vCurvature;
+        varying float vPisteMask;
+        varying vec2 vCourseCoord;`
+        : `attribute float aCurvature;
+        attribute float aPisteMask;
+        attribute vec2 aCourseCoord;
         varying vec3 vWorldPos;
         varying vec3 vWorldNormal;
-        varying float vCurvature;`,
-      )
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-        vec4 alpineWorldPos = modelMatrix * vec4(transformed, 1.0);
+        varying float vCurvature;
+        varying float vPisteMask;
+        varying vec2 vCourseCoord;`;
+
+    const extraVertBody = isRamp
+      ? `vec4 alpineWorldPos = modelMatrix * vec4(transformed, 1.0);
         vWorldPos = alpineWorldPos.xyz;
         vWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
-        vCurvature = aCurvature;`,
-      );
+        vRampUv = uv;
+        vCurvature = 0.22;
+        vPisteMask = 0.85;
+        vCourseCoord = vec2(uv.x * 4.0, uv.y * 14.0);`
+      : isSnowDrift
+        ? `vec4 driftPos = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          driftPos = instanceMatrix * driftPos;
+        #endif
+        driftPos = modelMatrix * driftPos;
+        vWorldPos = driftPos.xyz;
+        vec3 driftN = objectNormal;
+        #ifdef USE_INSTANCING
+          driftN = mat3(instanceMatrix) * driftN;
+        #endif
+        vWorldNormal = normalize(mat3(modelMatrix) * driftN);
+        vCurvature = 0.14;
+        vPisteMask = 0.0;
+        vCourseCoord = vec2(0.0);`
+        : `vec4 alpineWorldPos = modelMatrix * vec4(transformed, 1.0);
+        vWorldPos = alpineWorldPos.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
+        vCurvature = aCurvature;
+        vPisteMask = aPisteMask;
+        vCourseCoord = aCourseCoord;`;
+
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${extraVertDecl}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${extraVertBody}`);
+
+    const fragDecl = isRamp
+      ? `varying vec2 vRampUv;`
+      : ``;
+
+    const rampDyeLogic = isRamp
+      ? `
+        // Authentic FIS World Cup alpine kicker dye lines (subtle ice-blue apron rails & orange takeoff lip stripe)
+        float absLat = abs(vRampUv.x);
+        float alongU = vRampUv.y;
+        float onDeck = smoothstep(0.02, 0.09, alongU) * (1.0 - smoothstep(1.00, 1.04, alongU));
+        float sideLine = smoothstep(0.76, 0.80, absLat) * (1.0 - smoothstep(0.86, 0.90, absLat)) * onDeck;
+        float lipStripe = smoothstep(0.915, 0.94, alongU) * (1.0 - smoothstep(0.985, 1.005, alongU)) * (1.0 - smoothstep(0.80, 0.87, absLat));
+        // Dashed subtle distance ticks along the kicker runway
+        float tickDash = smoothstep(0.45, 0.65, sin(alongU * 28.0)) * sideLine;
+        float dyeNoise = 0.72 + 0.28 * snowColMicro.r;
+        snowAlbedo = mix(snowAlbedo, vec3(0.24, 0.50, 0.86) * dyeNoise, (sideLine * 0.42 + tickDash * 0.14));
+        snowAlbedo = mix(snowAlbedo, vec3(0.92, 0.34, 0.14) * dyeNoise, lipStripe * 0.58);
+      `
+      : ``;
+
+    const rockBlendLogic =
+      isRamp || isSnowDrift
+        ? `
+        float rockMask = 0.0;
+        vec3 rockNormTex = vec3(0.0, 1.0, 0.0);
+        float rockRoughSample = 0.85;
+        vec3 rockAlbedo = snowAlbedo;
+      `
+        : `
+        // Triplanar-style world rock UVs so vertical cliffs show crisp horizontal granite strata
+        vec2 rockUVX = vec2(vWorldPos.z * 0.056, vWorldPos.y * 0.078);
+        vec2 rockUVZ = vec2(vWorldPos.x * 0.056, vWorldPos.y * 0.078);
+        vec2 rockUVFineX = vec2(vWorldPos.z * 0.16 + 0.31, vWorldPos.y * 0.22);
+        vec2 rockUVFineZ = vec2(vWorldPos.x * 0.16 + 0.31, vWorldPos.y * 0.22);
+        float triWeightX = abs(geoNormal.x) / max(abs(geoNormal.x) + abs(geoNormal.z), 0.001);
+
+        vec3 rockAlbedoMacro = mix(
+          texture2D(uRockAlbedo, rockUVZ).rgb,
+          texture2D(uRockAlbedo, rockUVX).rgb,
+          triWeightX
+        );
+        vec3 rockAlbedoFine = mix(
+          texture2D(uRockAlbedo, rockUVFineZ).rgb,
+          texture2D(uRockAlbedo, rockUVFineX).rgb,
+          triWeightX
+        );
+        vec3 rockAlbedo = mix(rockAlbedoMacro, rockAlbedoMacro * (0.68 + rockAlbedoFine * 1.45), 0.52);
+
+        vec3 rockNormMacro = mix(
+          texture2D(uRockNormal, rockUVZ).xyz * 2.0 - 1.0,
+          texture2D(uRockNormal, rockUVX).xyz * 2.0 - 1.0,
+          triWeightX
+        );
+        vec3 rockNormFine = mix(
+          texture2D(uRockNormal, rockUVFineZ).xyz * 2.0 - 1.0,
+          texture2D(uRockNormal, rockUVFineX).xyz * 2.0 - 1.0,
+          triWeightX
+        );
+        vec3 rockNormTex = normalize(rockNormMacro + rockNormFine * 0.55);
+
+        float rockRoughSample = mix(
+          texture2D(uRockRough, rockUVZ).r,
+          texture2D(uRockRough, rockUVX).r,
+          triWeightX
+        );
+
+        // Sharp slope blend at > 30° exposing stratified dark granite with snow tucked into flat ledges & couloirs
+        float strataBreak = (rockAlbedoMacro.r - 0.19) * 0.26 + (rockAlbedoFine.b - 0.20) * 0.10;
+        float cliffEdge = uCliffCosThreshold + strataBreak;
+        float rockMask = smoothstep(cliffEdge + 0.026, cliffEdge - 0.038, geoNormal.y);
+
+        // Snow clinging inside flatter horizontal strata shelves & windward granite pockets
+        float flatLedgeSnow = smoothstep(0.60, 0.84, geoNormal.y + rockNormTex.y * 0.26) *
+          smoothstep(0.11, 0.28, rockAlbedoMacro.b) * 0.68;
+        // Deep shadow darkening inside sharp fracture crevices
+        float rockCrevice = smoothstep(0.08, 0.26, rockAlbedoFine.r);
+        rockAlbedo *= mix(0.64, 1.08, rockCrevice);
+        rockAlbedo = mix(rockAlbedo, snowAlbedo * 0.94, flatLedgeSnow);
+      `;
 
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -539,6 +668,9 @@ function createAlpineSnowMaterial(sunDirection) {
         varying vec3 vWorldPos;
         varying vec3 vWorldNormal;
         varying float vCurvature;
+        varying float vPisteMask;
+        varying vec2 vCourseCoord;
+        ${fragDecl}
 
         vec2 hash22(vec2 p) {
           vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
@@ -554,8 +686,9 @@ function createAlpineSnowMaterial(sunDirection) {
         // Three rotated world-space snow scales completely eliminate tiling & add crisp close-up powder relief
         float camDistCol = length(cameraPosition - vWorldPos);
         float nearDetailFade = 1.0 - smoothstep(14.0, 68.0, camDistCol);
+        float corduroyFade = (1.0 - smoothstep(8.0, 44.0, camDistCol)) * clamp(vPisteMask, 0.0, 1.0);
 
-        vec2 snowUVMicro = vWorldPos.xz * 0.40;
+        vec2 snowUVMicro = vWorldPos.xz * 0.42;
         vec2 rotMid = vec2(
           vWorldPos.x * 0.866 - vWorldPos.z * 0.500,
           vWorldPos.x * 0.500 + vWorldPos.z * 0.866
@@ -584,47 +717,29 @@ function createAlpineSnowMaterial(sunDirection) {
           snowNormMacro.x * 0.600 - snowNormMacro.y * 0.800,
           snowNormMacro.x * 0.800 + snowNormMacro.y * 0.600
         );
+
+        // Groomed alpine piste corduroy ribs along the winding center run (blends naturally into flank powder)
+        float groomPassEdge = smoothstep(0.0, 0.14, abs(fract(vCourseCoord.x * 0.24) - 0.5));
+        float cordPhase = vCourseCoord.x * 21.0 + sin(vCourseCoord.y * 0.08) * 0.35;
+        float cordWave = sin(cordPhase);
+        float cordSlope = cos(cordPhase) * corduroyFade * (0.45 + 0.55 * groomPassEdge);
+        float cordAO = mix(0.955, 1.025, 0.5 + 0.5 * cordWave);
+
         vec2 snowSlopeXZ =
           snowNormMicro.xy * (0.58 * nearDetailFade + 0.16) +
-          nMidW * 0.68 +
-          nMacroW * 0.44;
+          nMidW * (0.68 - corduroyFade * 0.22) +
+          nMacroW * (0.44 - corduroyFade * 0.12) +
+          vec2(cordSlope * 0.34, 0.0);
 
         float snowRoughSample = mix(
           mix(texture2D(uSnowRough, snowUVMacro).r, texture2D(uSnowRough, snowUVMid).r, 0.60),
           texture2D(uSnowRough, snowUVMicro).r,
           0.45 * nearDetailFade + 0.12
         );
+        // Groomed piste snow is slightly crisper/firmer than deep loose flank powder
+        snowRoughSample = mix(snowRoughSample, snowRoughSample * 0.82 + 0.06, corduroyFade * 0.65);
 
-        // Triplanar-style world rock UVs so vertical cliffs show crisp horizontal granite strata
-        vec2 rockUVX = vec2(vWorldPos.z * 0.058, vWorldPos.y * 0.072);
-        vec2 rockUVZ = vec2(vWorldPos.x * 0.058, vWorldPos.y * 0.072);
-        float triWeightX = abs(geoNormal.x) / max(abs(geoNormal.x) + abs(geoNormal.z), 0.001);
-
-        vec3 rockAlbedo = mix(
-          texture2D(uRockAlbedo, rockUVZ).rgb,
-          texture2D(uRockAlbedo, rockUVX).rgb,
-          triWeightX
-        );
-        vec3 rockNormTex = normalize(mix(
-          texture2D(uRockNormal, rockUVZ).xyz * 2.0 - 1.0,
-          texture2D(uRockNormal, rockUVX).xyz * 2.0 - 1.0,
-          triWeightX
-        ));
-        float rockRoughSample = mix(
-          texture2D(uRockRough, rockUVZ).r,
-          texture2D(uRockRough, rockUVX).r,
-          triWeightX
-        );
-
-        // Sharp slope blend at > 30° exposing stratified dark granite with snow tucked into flat ledges
-        float strataBreak = (rockAlbedo.r - 0.19) * 0.24;
-        float cliffEdge = uCliffCosThreshold + strataBreak;
-        float rockMask = smoothstep(cliffEdge + 0.028, cliffEdge - 0.036, geoNormal.y);
-
-        // Snow clinging inside flatter horizontal strata pockets on cliff walls
-        float flatLedgeSnow = smoothstep(0.66, 0.85, geoNormal.y + rockNormTex.y * 0.22) *
-          smoothstep(0.14, 0.30, rockAlbedo.b) * 0.58;
-        rockAlbedo = mix(rockAlbedo, snowAlbedo * 0.94, flatLedgeSnow);
+        ${rockBlendLogic}
 
         // Organic wind-packed snowpack drift height (zero synthetic sine stripes)
         float snowDriftHeight = clamp(
@@ -637,42 +752,44 @@ function createAlpineSnowMaterial(sunDirection) {
         float gullyMask = clamp(-vCurvature * 1.5, 0.0, 1.0);
         float crestMask = clamp(vCurvature * 1.5, 0.0, 1.0);
 
-        // Subtle glacial-blue ambient occlusion inside snow drift hollows
+        // Subtle glacial-blue ambient occlusion inside snow drift hollows + corduroy rib micro-shading
         snowAlbedo = mix(snowAlbedo * vec3(0.86, 0.91, 1.02), snowAlbedo * vec3(1.02, 1.01, 0.98), snowDriftHeight);
+        snowAlbedo *= mix(1.0, cordAO, corduroyFade * 0.72);
         snowAlbedo = mix(snowAlbedo, snowAlbedo * vec3(0.82, 0.88, 1.06), gullyMask * 0.65);
         snowAlbedo = mix(snowAlbedo, snowAlbedo * vec3(1.04, 1.01, 0.95), crestMask * 0.55);
+        ${rampDyeLogic}
 
         diffuseColor.rgb = mix(snowAlbedo, rockAlbedo, rockMask);`,
       )
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
-        // Strong tactile PBR normal relief on wind-sculpted powder drifts & craggy granite
-        vec3 snowBumpW = vec3(snowSlopeXZ.x, 0.0, snowSlopeXZ.y) * 1.08;
-        vec3 rockBumpW = vec3(rockNormTex.x, rockNormTex.y * 0.65, rockNormTex.x * 0.55) * 1.02;
+        // Strong tactile PBR normal relief on wind-sculpted powder drifts, groomed corduroy & craggy granite
+        vec3 snowBumpW = vec3(snowSlopeXZ.x, 0.0, snowSlopeXZ.y) * 1.05;
+        vec3 rockBumpW = vec3(rockNormTex.x, rockNormTex.y * 0.68, rockNormTex.x * 0.55) * 1.12;
         vec3 bumpW = mix(snowBumpW, rockBumpW, rockMask);
-        normal = normalize(normal + (viewMatrix * vec4(bumpW, 0.0)).xyz * 0.68);`,
+        normal = normalize(normal + (viewMatrix * vec4(bumpW, 0.0)).xyz * 0.66);`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
         float snowRough = clamp(snowRoughSample, 0.24, 0.82);
-        float rockRough = clamp(rockRoughSample, 0.72, 0.97);
+        float rockRough = clamp(rockRoughSample, 0.70, 0.97);
         roughnessFactor = mix(snowRough, rockRough, rockMask);`,
       )
       .replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
         // Photorealistic snow lighting: warm golden sunlit drift crests vs cool alpine-blue micro-shadows
-        vec3 perturbedWorldN = normalize(geoNormal + snowBumpW * (1.0 - rockMask) * 0.82);
+        vec3 perturbedWorldN = normalize(geoNormal + snowBumpW * (1.0 - rockMask) * 0.78);
         float microSunDot = dot(perturbedWorldN, uSunDir);
         float driftSunHit = smoothstep(-0.10, 0.58, microSunDot);
-        float driftContrast = mix(0.66, 1.08, driftSunHit);
+        float driftContrast = mix(0.68, 1.08, driftSunHit);
 
         vec3 gullyTint = mix(vec3(0.54, 0.70, 1.18), vec3(0.46, 0.58, 1.22), gullyMask);
-        vec3 snowShadowTint = mix(gullyTint, vec3(0.74, 0.82, 1.05), rockMask);
+        vec3 snowShadowTint = mix(gullyTint, vec3(0.72, 0.80, 1.04), rockMask);
         vec3 crestWarm = mix(vec3(1.04, 0.96, 0.85), vec3(1.12, 1.00, 0.82), crestMask);
-        vec3 snowSunTint = mix(crestWarm * driftContrast, vec3(1.02, 0.96, 0.89), rockMask);
+        vec3 snowSunTint = mix(crestWarm * driftContrast, vec3(1.03, 0.96, 0.88), rockMask);
 
         reflectedLight.indirectDiffuse *= snowShadowTint;
         reflectedLight.directDiffuse *= snowSunTint;
@@ -681,12 +798,14 @@ function createAlpineSnowMaterial(sunDirection) {
         vec3 worldViewDir = normalize(cameraPosition - vWorldPos);
         float camDist = length(cameraPosition - vWorldPos);
         float snowPresence = 1.0 - rockMask;
-        float sssForward = pow(max(dot(-worldViewDir, uSunDir), 0.0), 4.0) * smoothstep(0.0, 0.55, microSunDot);
+        // Mask out sparkles & SSS inside cast shadows (trees, ramps, archways, skier)
+        float shadowSunVis = smoothstep(0.06, 0.28, length(reflectedLight.directDiffuse));
+        float sssForward = pow(max(dot(-worldViewDir, uSunDir), 0.0), 4.0) * smoothstep(0.0, 0.55, microSunDot) * shadowSunVis;
         reflectedLight.directDiffuse += vec3(0.16, 0.13, 0.09) * sssForward * snowPresence * (0.4 + 0.6 * snowDriftHeight);
 
-        // Delicate pinpoint ice-crystal micro-sparkles reacting to sun & view angle
+        // Delicate pinpoint ice-crystal micro-sparkles reacting to sun & view angle (sunlit snow only)
         float sparkleFade = 1.0 - smoothstep(6.0, 82.0, camDist);
-        float sunFacing = smoothstep(0.06, 0.36, microSunDot);
+        float sunFacing = smoothstep(0.06, 0.36, microSunDot) * shadowSunVis;
 
         if (sparkleFade > 0.001 && snowPresence > 0.05 && sunFacing > 0.01) {
           vec3 halfVec = normalize(uSunDir + worldViewDir);
@@ -715,11 +834,11 @@ function createAlpineSnowMaterial(sunDirection) {
         #ifdef USE_FOG
           // Distant mountain ridge atmospheric perspective (keeps foreground crisp, veils far peaks)
           float distToCam = length(cameraPosition - vWorldPos);
-          float mountainHaze = smoothstep(105.0, 580.0, distToCam) * 0.46;
+          float mountainHaze = smoothstep(105.0, 580.0, distToCam) * 0.48;
           vec3 viewRay = normalize(vWorldPos - cameraPosition);
-          float sunScatter = pow(max(dot(viewRay, uSunDir), 0.0), 3.5) * 0.24;
+          float sunScatter = pow(max(dot(viewRay, uSunDir), 0.0), 3.5) * 0.26;
           vec3 distantFogCol = mix(fogColor, vec3(0.95, 0.90, 0.83), sunScatter * smoothstep(115.0, 420.0, distToCam));
-          gl_FragColor.rgb = mix(gl_FragColor.rgb, distantFogCol, clamp(mountainHaze, 0.0, 0.65));
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, distantFogCol, clamp(mountainHaze, 0.0, 0.68));
         #endif`,
       );
   };
@@ -728,12 +847,12 @@ function createAlpineSnowMaterial(sunDirection) {
 }
 
 // ============================================================================
-// Terrain Mesh Generation (with Curvature Attribute for Gully & Crest Depth)
+// Terrain Mesh Generation (with Curvature, Groomed Piste Mask & Course Coords)
 // ============================================================================
 
 export function createTerrain(sunDirection) {
-  const segX = 176;
-  const segZ = 760;
+  const segX = 208;
+  const segZ = 920;
   const cols = segX + 1;
   const rows = segZ + 1;
   const vertexCount = cols * rows;
@@ -742,6 +861,8 @@ export function createTerrain(sunDirection) {
   const normals = new Float32Array(vertexCount * 3);
   const uvs = new Float32Array(vertexCount * 2);
   const curvature = new Float32Array(vertexCount);
+  const pisteMask = new Float32Array(vertexCount);
+  const courseCoord = new Float32Array(vertexCount * 2);
 
   const zStart = COURSE_PARAMS.startZ;
   const zEnd = COURSE_PARAMS.endZ;
@@ -761,7 +882,7 @@ export function createTerrain(sunDirection) {
     for (let ix = 0; ix < cols; ix += 1) {
       const vxRatio = ix / segX;
       const signed = vxRatio * 2 - 1;
-      const curvedOffset = Math.sign(signed) * Math.pow(Math.abs(signed), 1.18) * halfWidth;
+      const curvedOffset = Math.sign(signed) * Math.pow(Math.abs(signed), 1.22) * halfWidth;
       const x = centerX + curvedOffset;
       const y = getTerrainHeight(x, z);
 
@@ -776,6 +897,10 @@ export function createTerrain(sunDirection) {
         0.25;
       curvature[vIdx] = THREE.MathUtils.clamp((y - avgNeighbors) * 0.45, -1, 1);
 
+      // Groomed alpine piste corduroy smoothly blankets the central ~17m ski corridor
+      const absLat = Math.abs(curvedOffset);
+      pisteMask[vIdx] = 1.0 - smoothstep(14.0, 21.5, absLat);
+
       positions[pIdx] = x;
       positions[pIdx + 1] = y;
       positions[pIdx + 2] = z;
@@ -786,6 +911,9 @@ export function createTerrain(sunDirection) {
 
       uvs[uvIdx] = vxRatio;
       uvs[uvIdx + 1] = vzRatio;
+
+      courseCoord[uvIdx] = curvedOffset;
+      courseCoord[uvIdx + 1] = z;
 
       pIdx += 3;
       uvIdx += 2;
@@ -821,6 +949,8 @@ export function createTerrain(sunDirection) {
   geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geometry.setAttribute('aCurvature', new THREE.BufferAttribute(curvature, 1));
+  geometry.setAttribute('aPisteMask', new THREE.BufferAttribute(pisteMask, 1));
+  geometry.setAttribute('aCourseCoord', new THREE.BufferAttribute(courseCoord, 2));
   geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   geometry.computeBoundingSphere();
 
