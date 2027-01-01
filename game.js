@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
   getDailySeed,
   getCourseCenterX,
@@ -425,12 +426,15 @@ function buildGhostSkierRig() {
   const leanPivot = new THREE.Group();
   root.add(leanPivot);
 
-  // Twin translucent cyan carving skis
+  const proceduralGroup = new THREE.Group();
+  leanPivot.add(proceduralGroup);
+
+  // Twin translucent cyan carving skis (instant fallback while GLB loads)
   const skiGeo = new THREE.BoxGeometry(0.12, 0.03, 1.85);
   for (const side of [-0.20, 0.20]) {
     const ski = new THREE.Mesh(skiGeo, cyanAccentMat);
     ski.position.set(side, 0.03, -0.04);
-    leanPivot.add(ski);
+    proceduralGroup.add(ski);
   }
 
   // Articulated legs + crouching torso + helmet
@@ -439,12 +443,12 @@ function buildGhostSkierRig() {
     const leg = new THREE.Mesh(legGeo, cyanBodyMat);
     leg.position.set(side, 0.50, 0.04);
     leg.rotation.x = 0.22;
-    leanPivot.add(leg);
+    proceduralGroup.add(leg);
   }
 
   const torsoPivot = new THREE.Group();
   torsoPivot.position.set(0, 0.92, 0.06);
-  leanPivot.add(torsoPivot);
+  proceduralGroup.add(torsoPivot);
 
   const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.19, 0.42, 6, 10), cyanBodyMat);
   torso.position.set(0, 0.28, 0);
@@ -468,6 +472,150 @@ function buildGhostSkierRig() {
   beacon.position.set(0, 2.35, 0);
   root.add(beacon);
 
+  // Progressively load realistic holographic GLB ghost skier (skier_human_blue + skis_racing + helmet)
+  let disposed = false;
+  let glbGhostPose = null;
+  let glbGhostHolder = null;
+
+  const loader = new GLTFLoader();
+  Promise.all([
+    loader.loadAsync('./assets/models/skier_human_blue.glb'),
+    loader.loadAsync('./assets/models/skis_racing.glb'),
+    loader.loadAsync('./assets/models/ski_helmet_white.glb'),
+  ])
+    .then(([humanGltf, skisGltf, helmetGltf]) => {
+      if (disposed) return;
+
+      const humanRoot = humanGltf.scene;
+      humanRoot.updateMatrixWorld(true);
+      humanRoot.traverse((obj) => {
+        if (obj.isMesh) {
+          obj.frustumCulled = false;
+          obj.material = cyanBodyMat;
+        }
+      });
+
+      const normKey = (s) => s.replace(/[\s_.-]+/g, '').toLowerCase();
+      const rawBoneLookup = new Map();
+      humanRoot.traverse((obj) => {
+        if (obj.isBone || obj.name) {
+          const k = normKey(obj.name);
+          if (k && !rawBoneLookup.has(k)) rawBoneLookup.set(k, obj);
+        }
+      });
+
+      const boneMap = {};
+      for (const name of [
+        'Bip01 Spine',
+        'Bip01 Spine1',
+        'Bip01 Spine2',
+        'Bip01 Neck',
+        'Bip01 Head',
+        'Bip01 L Thigh',
+        'Bip01 L Calf',
+        'Bip01 L Foot',
+        'Bip01 R Thigh',
+        'Bip01 R Calf',
+        'Bip01 R Foot',
+        'Bip01 L UpperArm',
+        'Bip01 L Forearm',
+        'Bip01 R UpperArm',
+        'Bip01 R Forearm',
+      ]) {
+        const b = humanRoot.getObjectByName(name) || rawBoneLookup.get(normKey(name));
+        if (!b) continue;
+        const restWorldQ = b.getWorldQuaternion(new THREE.Quaternion());
+        boneMap[name] = {
+          bone: b,
+          restLocalQ: b.quaternion.clone(),
+          restWorldQ,
+          invRestWorldQ: restWorldQ.clone().invert(),
+        };
+      }
+
+      const headRec = boneMap['Bip01 Head'];
+      if (headRec) {
+        const anchor = new THREE.Group();
+        anchor.quaternion.copy(headRec.invRestWorldQ);
+        headRec.bone.add(anchor);
+        helmetGltf.scene.traverse((obj) => {
+          if (obj.isMesh) {
+            const hm = new THREE.Mesh(obj.geometry.clone(), cyanAccentMat);
+            hm.scale.setScalar(0.172);
+            hm.position.set(0, 0.072, 0.002);
+            anchor.add(hm);
+          }
+        });
+      }
+
+      const holder = new THREE.Group();
+      holder.name = 'GLBGhostSkierAssembly';
+
+      const bodyHolder = new THREE.Group();
+      bodyHolder.rotation.y = Math.PI;
+      bodyHolder.position.set(0, 0.04, 0.02);
+      bodyHolder.add(humanRoot);
+      holder.add(bodyHolder);
+
+      skisGltf.scene.traverse((obj) => {
+        if (obj.isMesh) {
+          const sm = new THREE.Mesh(obj.geometry.clone(), cyanAccentMat);
+          sm.rotation.x = -Math.PI * 0.5;
+          sm.scale.setScalar(0.94);
+          sm.position.set(0, 0.05, -0.05);
+          holder.add(sm);
+        }
+      });
+
+      const tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+      const tmpCharQ = new THREE.Quaternion();
+      const tmpLocalQ = new THREE.Quaternion();
+
+      function poseGhostBone(key, pitchX, yawY = 0, rollZ = 0) {
+        const rec = boneMap[key];
+        if (!rec) return;
+        tmpEuler.set(pitchX, yawY, rollZ, 'YXZ');
+        tmpCharQ.setFromEuler(tmpEuler);
+        tmpLocalQ.copy(rec.invRestWorldQ).multiply(tmpCharQ).multiply(rec.restWorldQ);
+        rec.bone.quaternion.copy(rec.restLocalQ).multiply(tmpLocalQ);
+      }
+
+      glbGhostPose = (tuck) => {
+        const kneeBend = 0.65 + tuck * 0.55;
+        const thighFwd = kneeBend * 0.50;
+        const drop = 0.793 * (1 - Math.cos(thighFwd));
+        bodyHolder.position.y = 0.04 - drop;
+
+        poseGhostBone('Bip01 L Thigh', -thighFwd, 0, -0.04);
+        poseGhostBone('Bip01 L Calf', kneeBend, 0, 0.03);
+        poseGhostBone('Bip01 L Foot', -thighFwd, 0, 0);
+        poseGhostBone('Bip01 R Thigh', -thighFwd, 0, 0.04);
+        poseGhostBone('Bip01 R Calf', kneeBend, 0, -0.03);
+        poseGhostBone('Bip01 R Foot', -thighFwd, 0, 0);
+
+        const torsoFwd = 0.40 + tuck * 0.70;
+        poseGhostBone('Bip01 Spine', torsoFwd * 0.32, 0, 0);
+        poseGhostBone('Bip01 Spine1', torsoFwd * 0.34, 0, 0);
+        poseGhostBone('Bip01 Spine2', torsoFwd * 0.34, 0, 0);
+        poseGhostBone('Bip01 Neck', -torsoFwd * 0.34, 0, 0);
+        poseGhostBone('Bip01 Head', -torsoFwd * 0.42, 0, 0);
+
+        const armFwd = 0.55 + tuck * 0.55;
+        poseGhostBone('Bip01 L UpperArm', -armFwd, -0.14 * tuck, -0.58);
+        poseGhostBone('Bip01 R UpperArm', -armFwd, 0.14 * tuck, 0.58);
+        poseGhostBone('Bip01 L Forearm', -(0.85 + tuck * 0.75), -0.25, 0.1);
+        poseGhostBone('Bip01 R Forearm', -(0.85 + tuck * 0.75), 0.25, -0.1);
+      };
+
+      glbGhostPose(0.25);
+      glbGhostHolder = holder;
+      proceduralGroup.visible = false;
+      leanPivot.add(holder);
+    })
+    .catch((err) => {
+      console.warn('GLB ghost skier load failed; keeping procedural ghost:', err);
+    });
+
   function setPose(sample, elapsedTime) {
     if (!sample) {
       root.visible = false;
@@ -481,8 +629,12 @@ function buildGhostSkierRig() {
 
     // Subtle speed tuck on ghost torso
     const tuck = THREE.MathUtils.clamp(((sample.s ?? 15) - 10) / 24, 0, 1);
-    torsoPivot.rotation.x = -(0.3 + tuck * 0.72);
-    torsoPivot.position.y = 0.94 - tuck * 0.16;
+    if (glbGhostPose) {
+      glbGhostPose(tuck);
+    } else {
+      torsoPivot.rotation.x = -(0.3 + tuck * 0.72);
+      torsoPivot.position.y = 0.94 - tuck * 0.16;
+    }
 
     // Gentle floating bob on beacon
     beacon.position.y = 2.35 + Math.sin(elapsedTime * 4.2) * 0.14;
@@ -490,6 +642,12 @@ function buildGhostSkierRig() {
   }
 
   function dispose() {
+    disposed = true;
+    if (glbGhostHolder) {
+      glbGhostHolder.traverse((node) => {
+        if (node.isMesh) node.geometry?.dispose();
+      });
+    }
     root.traverse((node) => {
       if (node.isMesh) node.geometry?.dispose();
     });

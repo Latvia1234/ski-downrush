@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
   getDailySeed,
   getCourseCenterX,
@@ -372,6 +373,138 @@ function generateRockPlacements(rng, ramps) {
 }
 
 // ============================================================================
+// 2b. Realistic Poly Haven Photogrammetry Granite Boulder GLB Loader
+// ============================================================================
+
+const BOULDER_GLB_URLS = [
+  './assets/models/boulder_granite_a.glb',
+  './assets/models/boulder_granite_b.glb',
+];
+
+let cachedBoulderAssetsPromise = null;
+
+function normalizeBoulderGeometry(rawGeo) {
+  const geo = rawGeo.clone();
+  geo.computeBoundingBox();
+  const box = geo.boundingBox;
+  const center = new THREE.Vector3();
+  const size = new THREE.Vector3();
+  box.getCenter(center);
+  box.getSize(size);
+
+  // Match procedural boulder envelope (~2.1m wide, ~1.65m tall at unit scale)
+  const scaleX = 2.05 / Math.max(size.x, 1e-4);
+  const scaleZ = 2.05 / Math.max(size.z, 1e-4);
+  const horizScale = Math.min(scaleX, scaleZ);
+  const scaleY = Math.min(horizScale * 1.45, 1.72 / Math.max(size.y, 1e-4));
+
+  const m = new THREE.Matrix4()
+    .makeScale(horizScale, scaleY, horizScale)
+    .multiply(new THREE.Matrix4().makeTranslation(-center.x, -center.y, -center.z));
+  geo.applyMatrix4(m);
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+function loadBoulderAssets() {
+  if (cachedBoulderAssetsPromise) return cachedBoulderAssetsPromise;
+
+  const loader = new GLTFLoader();
+  cachedBoulderAssetsPromise = Promise.all(
+    BOULDER_GLB_URLS.map((url) =>
+      loader.loadAsync(url).then((gltf) => {
+        let foundMesh = null;
+        gltf.scene.traverse((obj) => {
+          if (!foundMesh && obj.isMesh && obj.geometry) {
+            foundMesh = obj;
+          }
+        });
+        if (!foundMesh) throw new Error(`Boulder GLB has no mesh: ${url}`);
+        return {
+          geometry: normalizeBoulderGeometry(foundMesh.geometry),
+          sourceMaterial: foundMesh.material,
+        };
+      }),
+    ),
+  );
+  return cachedBoulderAssetsPromise;
+}
+
+function createGlbBoulderMaterial(sourceMat, sunDirection) {
+  const mat = new THREE.MeshStandardMaterial({
+    map: sourceMat?.map ?? null,
+    normalMap: sourceMat?.normalMap ?? null,
+    normalScale: new THREE.Vector2(1.25, 1.25),
+    roughnessMap: sourceMat?.roughnessMap ?? null,
+    aoMap: sourceMat?.aoMap ?? null,
+    roughness: 0.88,
+    metalness: 0.04,
+    envMapIntensity: 0.62,
+  });
+
+  const normSun = sunDirection.clone().normalize();
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uRockSunDir = { value: normSun };
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vRockWorldNormal;
+        varying vec3 vRockWorldPos;`,
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vec4 rwp = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          rwp = instanceMatrix * rwp;
+        #endif
+        rwp = modelMatrix * rwp;
+        vRockWorldPos = rwp.xyz;
+
+        vec3 rwn = objectNormal;
+        #ifdef USE_INSTANCING
+          rwn = mat3(instanceMatrix) * rwn;
+        #endif
+        vRockWorldNormal = normalize(mat3(modelMatrix) * rwn);`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uRockSunDir;
+        varying vec3 vRockWorldNormal;
+        varying vec3 vRockWorldPos;`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        // Cool alpine granite tint & snow resting naturally on upper rock ledges
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.86, 0.90, 0.98), 0.35);
+        vec3 rnw = normalize(vRockWorldNormal);
+        float snowCap = smoothstep(0.42, 0.76, rnw.y);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.95, 0.97, 1.0), snowCap * 0.92);`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        float rSnowCap = smoothstep(0.42, 0.76, normalize(vRockWorldNormal).y);
+        roughnessFactor = mix(roughnessFactor, 0.40, rSnowCap);`,
+      )
+      .replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        float lSnow = smoothstep(0.42, 0.76, normalize(vRockWorldNormal).y);
+        reflectedLight.indirectDiffuse *= mix(vec3(0.82, 0.88, 1.04), vec3(0.66, 0.78, 1.15), lSnow);`,
+      );
+  };
+
+  return mat;
+}
+
+// ============================================================================
 // 3. Exported Mountain Obstacles System (Ramps + Boulders + O(1) Queries)
 // ============================================================================
 
@@ -455,6 +588,7 @@ export function createObstacles(sunDirection = new THREE.Vector3(-0.5, 0.42, -0.
 
   const dummy = new THREE.Object3D();
   const baseColor = new THREE.Color();
+  const rockTones = new Float32Array(rockCount);
 
   // Spatial hash grid for O(1) boulder collision checks
   const colCellSize = 8.0;
@@ -471,6 +605,7 @@ export function createObstacles(sunDirection = new THREE.Vector3(-0.5, 0.42, -0.
     rockSnowMesh.setMatrixAt(i, dummy.matrix);
 
     const tone = 0.78 + rng() * 0.34;
+    rockTones[i] = tone;
     baseColor.setRGB(tone, tone * 1.02, tone * 1.08);
     rockMesh.setColorAt(i, baseColor);
 
@@ -489,7 +624,67 @@ export function createObstacles(sunDirection = new THREE.Vector3(-0.5, 0.42, -0.
   rockSnowMesh.instanceMatrix.needsUpdate = true;
   if (rockMesh.instanceColor) rockMesh.instanceColor.needsUpdate = true;
 
-  group.add(rockMesh, rockSnowMesh);
+  const fallbackRockGroup = new THREE.Group();
+  fallbackRockGroup.name = 'ProceduralBoulderFallback';
+  fallbackRockGroup.add(rockMesh, rockSnowMesh);
+  group.add(fallbackRockGroup);
+
+  let disposed = false;
+  const glbMaterials = [];
+  const glbMeshes = [];
+
+  // Progressively swap procedural boulders to realistic Poly Haven photogrammetry GLBs
+  loadBoulderAssets()
+    .then((variants) => {
+      if (disposed || rockCount === 0) return;
+
+      const glbGroup = new THREE.Group();
+      glbGroup.name = 'RealisticGLBBoulders';
+
+      for (let v = 0; v < variants.length; v += 1) {
+        const subset = [];
+        for (let i = 0; i < rockCount; i += 1) {
+          if (i % variants.length === v) subset.push(i);
+        }
+        if (subset.length === 0) continue;
+
+        const mat = createGlbBoulderMaterial(variants[v].sourceMaterial, sunDirection);
+        glbMaterials.push(mat);
+
+        const inst = new THREE.InstancedMesh(variants[v].geometry, mat, subset.length);
+        inst.castShadow = true;
+        inst.receiveShadow = true;
+        inst.frustumCulled = false;
+
+        for (let k = 0; k < subset.length; k += 1) {
+          const i = subset[k];
+          const b = rocks[i];
+          dummy.position.set(b.x, b.y, b.z);
+          dummy.rotation.set(b.tiltX, b.rotY, b.tiltZ, 'YXZ');
+          dummy.scale.set(b.scaleX, b.scaleY, b.scaleZ);
+          dummy.updateMatrix();
+          inst.setMatrixAt(k, dummy.matrix);
+
+          const tone = 0.85 + (rockTones[i] - 0.78) * 0.75;
+          baseColor.setRGB(tone, tone * 1.02, tone * 1.06);
+          inst.setColorAt(k, baseColor);
+        }
+        inst.instanceMatrix.needsUpdate = true;
+        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+        glbGroup.add(inst);
+        glbMeshes.push(inst);
+      }
+
+      group.add(glbGroup);
+      group.remove(fallbackRockGroup);
+      rockGeo.dispose();
+      capGeo.dispose();
+      rockMat.dispose();
+      capMat.dispose();
+    })
+    .catch((err) => {
+      console.warn('GLB boulder load failed; keeping procedural boulders:', err);
+    });
 
   /**
    * Samples whether world (x, z) lies on a snow jump ramp.
@@ -556,13 +751,17 @@ export function createObstacles(sunDirection = new THREE.Vector3(-0.5, 0.42, -0.
   }
 
   function dispose() {
+    disposed = true;
     rampGeo.dispose();
     rampMat.dispose();
     rampPoles?.dispose();
-    rockGeo.dispose();
-    capGeo.dispose();
-    rockMat.dispose();
-    capMat.dispose();
+    if (fallbackRockGroup.parent === group) {
+      rockGeo.dispose();
+      capGeo.dispose();
+      rockMat.dispose();
+      capMat.dispose();
+    }
+    for (const m of glbMaterials) m.dispose();
   }
 
   return {

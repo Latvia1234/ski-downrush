@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
   getCourseCenterX,
   getTerrainHeight,
@@ -1211,7 +1212,54 @@ function buildSkierRig(sunDirection) {
   const handL = mountHandAndPole(-1, elbowLBone);
   const handR = mountHandAndPole(1, elbowRBone);
 
+  const proceduralBodyNodes = [
+    torsoSkinnedMesh,
+    legLSkinnedMesh,
+    legRSkinnedMesh,
+    armLSkinnedMesh,
+    armRSkinnedMesh,
+    headPivot,
+    handL.hand,
+    handR.hand,
+  ];
+  const proceduralSkiLeftChildren = [...skiLeft.children];
+  const proceduralSkiRightChildren = [...skiRight.children];
+
+  let glbRig = null;
+  let glbDisposed = false;
+  let onGlbLoadedCallback = null;
+
+  loadRealisticSkierGLBAssembly(sunDirection)
+    .then((built) => {
+      if (glbDisposed) {
+        built.dispose();
+        return;
+      }
+
+      glbRig = built;
+
+      // Hide procedural fallback body & skis and mount realistic GLB skier + gear
+      for (const node of proceduralBodyNodes) node.visible = false;
+      for (const c of proceduralSkiLeftChildren) c.visible = false;
+      for (const c of proceduralSkiRightChildren) c.visible = false;
+
+      // Narrow stance slightly so Rocketbox ankles drop squarely inside the alpine ski boot cuffs
+      skiLeft.position.x = -0.145;
+      skiRight.position.x = 0.145;
+
+      leanPivot.add(built.bodyHolder);
+      skiLeft.add(built.leftSkiGroup);
+      skiRight.add(built.rightSkiGroup);
+
+      if (onGlbLoadedCallback) onGlbLoadedCallback();
+    })
+    .catch((err) => {
+      console.warn('GLB skier assembly load failed; keeping procedural skier fallback:', err);
+    });
+
   function dispose() {
+    glbDisposed = true;
+    glbRig?.dispose();
     root.traverse((node) => {
       if (node.isMesh) node.geometry?.dispose();
     });
@@ -1242,6 +1290,434 @@ function buildSkierRig(sunDirection) {
     skiLeft,
     skiRight,
     skinnedMeshes: [torsoSkinnedMesh, legLSkinnedMesh, legRSkinnedMesh, armLSkinnedMesh, armRSkinnedMesh],
+    getGlbRig: () => glbRig,
+    setOnGlbLoaded: (cb) => {
+      onGlbLoadedCallback = cb;
+      if (glbRig && cb) cb();
+    },
+    dispose,
+  };
+}
+
+// ============================================================================
+// 2b. Realistic GLB Skier + Alpine Equipment Loader & 80-Bone Bip01 Controller
+//     (Rocketbox rigged human + carving skis, boots, helmet, goggles & poles)
+// ============================================================================
+
+const SKIER_GLB_URLS = {
+  human: './assets/models/skier_human_red.glb',
+  skis: './assets/models/skis_carving.glb',
+  boots: './assets/models/ski_boots.glb',
+  helmet: './assets/models/ski_helmet_white.glb',
+  goggles: './assets/models/ski_goggles.glb',
+  poles: './assets/models/ski_poles.glb',
+};
+
+function extractMeshHalfByX(sourceMesh, keepPositiveX, xThreshold = 0.0) {
+  const srcGeo = sourceMesh.geometry;
+  const posAttr = srcGeo.attributes.position;
+  const normAttr = srcGeo.attributes.normal;
+  const uvAttr = srcGeo.attributes.uv;
+  const index = srcGeo.index;
+
+  const triCount = index ? index.count / 3 : posAttr.count / 3;
+  const positions = [];
+  const normals = [];
+  const uvs = [];
+
+  for (let t = 0; t < triCount; t += 1) {
+    const i0 = index ? index.getX(t * 3) : t * 3;
+    const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+    const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+
+    const x0 = posAttr.getX(i0);
+    const x1 = posAttr.getX(i1);
+    const x2 = posAttr.getX(i2);
+
+    const keep = keepPositiveX
+      ? x0 > xThreshold && x1 > xThreshold && x2 > xThreshold
+      : x0 < -xThreshold && x1 < -xThreshold && x2 < -xThreshold;
+    if (!keep) continue;
+
+    for (const idx of [i0, i1, i2]) {
+      positions.push(posAttr.getX(idx), posAttr.getY(idx), posAttr.getZ(idx));
+      if (normAttr) normals.push(normAttr.getX(idx), normAttr.getY(idx), normAttr.getZ(idx));
+      if (uvAttr) uvs.push(uvAttr.getX(idx), uvAttr.getY(idx));
+    }
+  }
+
+  const outGeo = new THREE.BufferGeometry();
+  outGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  if (normals.length > 0) outGeo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  if (uvs.length > 0) outGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+
+  outGeo.computeBoundingBox();
+  if (outGeo.boundingBox) {
+    const cx = (outGeo.boundingBox.min.x + outGeo.boundingBox.max.x) * 0.5;
+    outGeo.translate(-cx, 0, 0);
+  }
+  outGeo.computeBoundingBox();
+  outGeo.computeBoundingSphere();
+
+  const mat = sourceMesh.material ? sourceMesh.material.clone() : new THREE.MeshStandardMaterial();
+  return new THREE.Mesh(outGeo, mat);
+}
+
+function findFirstMesh(root) {
+  let found = null;
+  root.traverse((obj) => {
+    if (!found && obj.isMesh && obj.geometry) found = obj;
+  });
+  return found;
+}
+
+async function loadRealisticSkierGLBAssembly(sunDirection) {
+  const loader = new GLTFLoader();
+  const [humanGltf, skisGltf, bootsGltf, helmetGltf, gogglesGltf, polesGltf] = await Promise.all([
+    loader.loadAsync(SKIER_GLB_URLS.human),
+    loader.loadAsync(SKIER_GLB_URLS.skis),
+    loader.loadAsync(SKIER_GLB_URLS.boots),
+    loader.loadAsync(SKIER_GLB_URLS.helmet),
+    loader.loadAsync(SKIER_GLB_URLS.goggles),
+    loader.loadAsync(SKIER_GLB_URLS.poles),
+  ]);
+
+  const humanRoot = humanGltf.scene;
+  humanRoot.updateMatrixWorld(true);
+
+  const disposableGeos = [];
+  const disposableMats = [];
+
+  // Configure realistic PBR shadows and alpine lighting response on Rocketbox human
+  humanRoot.traverse((obj) => {
+    if (obj.isMesh) {
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+      obj.frustumCulled = false;
+      if (obj.material) {
+        obj.material.envMapIntensity = 0.72;
+        if (obj.material.roughness !== undefined) {
+          obj.material.roughness = THREE.MathUtils.clamp(obj.material.roughness, 0.35, 0.85);
+        }
+        obj.material.needsUpdate = true;
+      }
+    }
+  });
+
+  // Index all skeleton bones by normalized name (Three.js GLTFLoader strips/replaces spaces in Bip01 names)
+  const normKey = (s) => s.replace(/[\s_.-]+/g, '').toLowerCase();
+  const rawBoneLookup = new Map();
+  humanRoot.traverse((obj) => {
+    if (obj.isBone || obj.name) {
+      const k = normKey(obj.name);
+      if (k && !rawBoneLookup.has(k)) rawBoneLookup.set(k, obj);
+    }
+  });
+
+  // Snapshot rest transforms for every controlled Bip01 bone in character space (+X Left, +Y Up, +Z Forward)
+  const boneNames = [
+    'Bip01 Pelvis',
+    'Bip01 Spine',
+    'Bip01 Spine1',
+    'Bip01 Spine2',
+    'Bip01 Neck',
+    'Bip01 Head',
+    'Bip01 L Thigh',
+    'Bip01 L Calf',
+    'Bip01 L Foot',
+    'Bip01 R Thigh',
+    'Bip01 R Calf',
+    'Bip01 R Foot',
+    'Bip01 L Clavicle',
+    'Bip01 L UpperArm',
+    'Bip01 L Forearm',
+    'Bip01 L Hand',
+    'Bip01 R Clavicle',
+    'Bip01 R UpperArm',
+    'Bip01 R Forearm',
+    'Bip01 R Hand',
+  ];
+
+  const bones = {};
+  for (const name of boneNames) {
+    const b = humanRoot.getObjectByName(name) || rawBoneLookup.get(normKey(name));
+    if (!b) continue;
+    const restWorldQ = b.getWorldQuaternion(new THREE.Quaternion());
+    bones[name] = {
+      bone: b,
+      restLocalQ: b.quaternion.clone(),
+      restWorldQ,
+      invRestWorldQ: restWorldQ.clone().invert(),
+    };
+  }
+
+  // Reusable math temporaries for zero-allocation per-frame bone posing
+  const tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  const tmpDeltaCharQ = new THREE.Quaternion();
+  const tmpDeltaLocalQ = new THREE.Quaternion();
+
+  function poseBoneCharSpace(key, pitchX, yawY = 0, rollZ = 0) {
+    const rec = bones[key];
+    if (!rec) return;
+    tmpEuler.set(pitchX, yawY, rollZ, 'YXZ');
+    tmpDeltaCharQ.setFromEuler(tmpEuler);
+    tmpDeltaLocalQ.copy(rec.invRestWorldQ).multiply(tmpDeltaCharQ).multiply(rec.restWorldQ);
+    rec.bone.quaternion.copy(rec.restLocalQ).multiply(tmpDeltaLocalQ);
+  }
+
+  // --- Mount Realistic Helmet + Goggles onto Bip01 Head (aligned cleanly to character space) ---
+  const headRec = bones['Bip01 Head'];
+  if (headRec) {
+    const headAnchor = new THREE.Group();
+    headAnchor.name = 'HeadGearAnchor';
+    headAnchor.quaternion.copy(headRec.invRestWorldQ);
+    headRec.bone.add(headAnchor);
+
+    const helmetSrc = findFirstMesh(helmetGltf.scene);
+    if (helmetSrc) {
+      const helmetMesh = new THREE.Mesh(helmetSrc.geometry.clone(), helmetSrc.material.clone());
+      helmetMesh.castShadow = true;
+      helmetMesh.receiveShadow = true;
+      helmetMesh.material.roughness = 0.24;
+      helmetMesh.material.metalness = 0.08;
+      helmetMesh.material.envMapIntensity = 1.15;
+      helmetMesh.scale.setScalar(0.175);
+      helmetMesh.position.set(0, 0.072, 0.002);
+      headAnchor.add(helmetMesh);
+      disposableGeos.push(helmetMesh.geometry);
+      disposableMats.push(helmetMesh.material);
+    }
+
+    const gogglesSrc = findFirstMesh(gogglesGltf.scene);
+    if (gogglesSrc) {
+      const gogglesMesh = new THREE.Mesh(gogglesSrc.geometry.clone(), gogglesSrc.material.clone());
+      gogglesMesh.castShadow = true;
+      gogglesMesh.receiveShadow = true;
+      gogglesMesh.material.roughness = 0.14;
+      gogglesMesh.material.metalness = 0.25;
+      gogglesMesh.material.envMapIntensity = 1.35;
+      gogglesMesh.scale.setScalar(0.130);
+      gogglesMesh.position.set(0, 0.112, 0.014);
+      headAnchor.add(gogglesMesh);
+      disposableGeos.push(gogglesMesh.geometry);
+      disposableMats.push(gogglesMesh.material);
+    }
+  }
+
+  // --- Extract Clean Single Ski Pole & Mount in Left/Right Hands ---
+  let polePivotL = null;
+  let polePivotR = null;
+  const polesSrc = findFirstMesh(polesGltf.scene);
+  if (polesSrc) {
+    const singlePole = extractMeshHalfByX(polesSrc, true, 0.10);
+    // Shift origin to grip center near top of shaft (+0.78) so hand wraps cleanly around grip
+    singlePole.geometry.translate(0, -0.78, 0);
+    singlePole.geometry.computeBoundingBox();
+    singlePole.geometry.computeBoundingSphere();
+    singlePole.material.roughness = 0.36;
+    singlePole.material.metalness = 0.45;
+    singlePole.material.envMapIntensity = 0.9;
+    disposableGeos.push(singlePole.geometry);
+    disposableMats.push(singlePole.material);
+
+    function attachPoleToHand(handKey, sideSign) {
+      const rec = bones[handKey];
+      if (!rec) return null;
+      const handAnchor = new THREE.Group();
+      handAnchor.quaternion.copy(rec.invRestWorldQ);
+      rec.bone.add(handAnchor);
+
+      const pivot = new THREE.Group();
+      pivot.position.set(sideSign * 0.025, -0.025, 0.035);
+      handAnchor.add(pivot);
+
+      const poleMesh = new THREE.Mesh(singlePole.geometry, singlePole.material);
+      poleMesh.castShadow = true;
+      poleMesh.receiveShadow = true;
+      poleMesh.scale.setScalar(0.62);
+      pivot.add(poleMesh);
+      return pivot;
+    }
+
+    polePivotL = attachPoleToHand('Bip01 L Hand', 1);
+    polePivotR = attachPoleToHand('Bip01 R Hand', -1);
+  }
+
+  // --- Split Carving Skis Pair into Independent Left & Right Skis + Alpine Ski Boots ---
+  const leftSkiGroup = new THREE.Group();
+  leftSkiGroup.name = 'GLBLeftSkiAssembly';
+  const rightSkiGroup = new THREE.Group();
+  rightSkiGroup.name = 'GLBRightSkiAssembly';
+
+  const skisSrc = findFirstMesh(skisGltf.scene);
+  if (skisSrc) {
+    const leftSkiMesh = extractMeshHalfByX(skisSrc, false, 0.0);
+    const rightSkiMesh = extractMeshHalfByX(skisSrc, true, 0.0);
+
+    for (const [mesh, targetGroup] of [
+      [leftSkiMesh, leftSkiGroup],
+      [rightSkiMesh, rightSkiGroup],
+    ]) {
+      // Lay upright ski flat along -Z (tip forward, bindings up along +Y)
+      mesh.geometry.rotateX(-Math.PI * 0.5);
+      mesh.geometry.computeBoundingBox();
+      if (mesh.geometry.boundingBox) {
+        mesh.geometry.translate(0, -mesh.geometry.boundingBox.min.y, 0);
+      }
+      mesh.geometry.computeBoundingBox();
+      mesh.geometry.computeBoundingSphere();
+
+      mesh.material.roughness = 0.28;
+      mesh.material.metalness = 0.22;
+      mesh.material.envMapIntensity = 1.1;
+      mesh.scale.set(0.74, 0.90, 0.96);
+      mesh.position.set(0, 0.008, -0.05);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      targetGroup.add(mesh);
+      disposableGeos.push(mesh.geometry);
+      disposableMats.push(mesh.material);
+    }
+  }
+
+  const bootSrc = findFirstMesh(bootsGltf.scene);
+  if (bootSrc) {
+    const bootGeo = bootSrc.geometry.clone();
+    bootGeo.rotateY(Math.PI); // Toe forward along -Z
+    bootGeo.computeBoundingBox();
+    if (bootGeo.boundingBox) {
+      bootGeo.translate(0, -bootGeo.boundingBox.min.y, 0);
+    }
+    bootGeo.computeBoundingBox();
+    bootGeo.computeBoundingSphere();
+
+    const bootMat = bootSrc.material.clone();
+    bootMat.roughness = 0.34;
+    bootMat.metalness = 0.08;
+    bootMat.envMapIntensity = 0.9;
+    disposableGeos.push(bootGeo);
+    disposableMats.push(bootMat);
+
+    for (const targetGroup of [leftSkiGroup, rightSkiGroup]) {
+      const bootMesh = new THREE.Mesh(bootGeo, bootMat);
+      bootMesh.scale.setScalar(0.185);
+      bootMesh.position.set(0, 0.036, 0.02);
+      bootMesh.castShadow = true;
+      bootMesh.receiveShadow = true;
+      targetGroup.add(bootMesh);
+    }
+  }
+
+  // Rotate Rocketbox human 180 deg around Y so +Z character forward aligns with -Z downhill slope
+  const bodyHolder = new THREE.Group();
+  bodyHolder.name = 'GLBRocketboxSkierBody';
+  bodyHolder.rotation.y = Math.PI;
+  bodyHolder.position.set(0, 0.045, 0.02);
+  bodyHolder.add(humanRoot);
+
+  const THIGH_LEN = 0.398;
+  const SHIN_LEN = 0.395;
+  const FULL_LEG = THIGH_LEN + SHIN_LEN;
+
+  /**
+   * Drives the 80-bone Rocketbox skeleton cleanly in character space so knees, torso,
+   * head gaze, arms, and ski poles match every carving, tucking, braking, and jump state.
+   */
+  function updatePose({
+    bendL,
+    bendR,
+    tuckAmount,
+    carveAngle,
+    steerInput,
+    brakeInput,
+    landingCompression,
+    bumpCompression,
+    airExtend,
+    grounded,
+  }) {
+    const kneeBendL = THREE.MathUtils.clamp(0.42 + bendL * 0.92, 0.20, 1.48);
+    const kneeBendR = THREE.MathUtils.clamp(0.42 + bendR * 0.92, 0.20, 1.48);
+
+    // Symmetric two-bone crouch keeps ankles stationary in Z directly inside the ski boot cuffs
+    const thighFwdL = kneeBendL * 0.50;
+    const thighFwdR = kneeBendR * 0.50;
+
+    const spanL = THIGH_LEN * Math.cos(thighFwdL) + SHIN_LEN * Math.cos(kneeBendL - thighFwdL);
+    const spanR = THIGH_LEN * Math.cos(thighFwdR) + SHIN_LEN * Math.cos(kneeBendR - thighFwdR);
+    const legDrop = FULL_LEG - Math.min(spanL, spanR);
+
+    bodyHolder.position.set(0, 0.045 - legDrop + airExtend * 0.06, 0.02);
+
+    // Subtle leg stance width splay to drop calves straight into ski boots at x = ±0.145
+    poseBoneCharSpace('Bip01 L Thigh', -thighFwdL, 0, -0.055);
+    poseBoneCharSpace('Bip01 L Calf', kneeBendL, 0, 0.045);
+    poseBoneCharSpace('Bip01 L Foot', -(kneeBendL - thighFwdL), 0, 0);
+
+    poseBoneCharSpace('Bip01 R Thigh', -thighFwdR, 0, 0.055);
+    poseBoneCharSpace('Bip01 R Calf', kneeBendR, 0, -0.045);
+    poseBoneCharSpace('Bip01 R Foot', -(kneeBendR - thighFwdR), 0, 0);
+
+    // Smooth 3-segment alpine torso forward aero tuck & carve counter-rotation
+    const totalTorsoFwd =
+      0.32 +
+      tuckAmount * 0.78 +
+      landingCompression * 0.20 +
+      bumpCompression * 0.08 -
+      brakeInput * 0.14 -
+      airExtend * 0.18;
+
+    const counterYaw = carveAngle * 0.12;
+    const counterRoll = -carveAngle * 0.08 * (grounded ? 1 : 0.15);
+
+    poseBoneCharSpace('Bip01 Spine', totalTorsoFwd * 0.32, counterYaw * 0.35, counterRoll * 0.35);
+    poseBoneCharSpace('Bip01 Spine1', totalTorsoFwd * 0.34, counterYaw * 0.35, counterRoll * 0.35);
+    poseBoneCharSpace('Bip01 Spine2', totalTorsoFwd * 0.34, counterYaw * 0.30, counterRoll * 0.30);
+
+    // Keep head & goggles tracking cleanly down the fall line
+    const headLift = -(totalTorsoFwd * 0.76 + 0.04);
+    const gazeYaw = steerInput * 0.20;
+    poseBoneCharSpace('Bip01 Neck', headLift * 0.45, gazeYaw * 0.45, 0);
+    poseBoneCharSpace('Bip01 Head', headLift * 0.55, gazeYaw * 0.55, 0);
+
+    // Bring arms in from A-pose into compact World Cup downhill tuck / active carving balance
+    const armOutSpread =
+      Math.abs(carveAngle) * 0.26 + brakeInput * 0.20 + airExtend * 0.46 - tuckAmount * 0.12;
+    const adductBase = 0.58 - armOutSpread;
+    const armFwd = 0.48 + tuckAmount * 0.62 - airExtend * 0.16;
+
+    poseBoneCharSpace('Bip01 L Clavicle', 0.06, 0, -0.05);
+    poseBoneCharSpace('Bip01 R Clavicle', 0.06, 0, 0.05);
+
+    poseBoneCharSpace('Bip01 L UpperArm', -armFwd + carveAngle * 0.08, -0.14 * tuckAmount, -adductBase);
+    poseBoneCharSpace('Bip01 R UpperArm', -armFwd - carveAngle * 0.08, 0.14 * tuckAmount, adductBase);
+
+    const elbowFlex = 0.78 + tuckAmount * 0.85 - airExtend * 0.30;
+    poseBoneCharSpace('Bip01 L Forearm', -elbowFlex, -0.22 - 0.24 * tuckAmount, 0.10);
+    poseBoneCharSpace('Bip01 R Forearm', -elbowFlex, 0.22 + 0.24 * tuckAmount, -0.10);
+
+    // Undo arm+elbow forward pitch and angle ski poles cleanly down and backward behind hips
+    const poleBackPitch = armFwd + elbowFlex + 0.62 + tuckAmount * 0.48 - airExtend * 0.25;
+    if (polePivotL) polePivotL.rotation.set(poleBackPitch, 0, 0.22);
+    if (polePivotR) polePivotR.rotation.set(poleBackPitch, 0, -0.22);
+  }
+
+  function dispose() {
+    for (const g of disposableGeos) g.dispose();
+    for (const m of disposableMats) m.dispose();
+    humanRoot.traverse((obj) => {
+      if (obj.isMesh) {
+        obj.geometry?.dispose();
+        if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+        else obj.material?.dispose();
+      }
+    });
+  }
+
+  return {
+    bodyHolder,
+    leftSkiGroup,
+    rightSkiGroup,
+    updatePose,
     dispose,
   };
 }
@@ -2020,6 +2496,22 @@ export function createSkier(
     const poleBackAngle = -(armForward + elbowBend + 0.52 + tuckAmount * 0.42 - airExtend * 0.30);
     rig.poleL.rotation.set(poleBackAngle, 0, -0.12);
     rig.poleR.rotation.set(poleBackAngle, 0, 0.12);
+
+    const glbRig = rig.getGlbRig();
+    if (glbRig) {
+      glbRig.updatePose({
+        bendL,
+        bendR,
+        tuckAmount,
+        carveAngle,
+        steerInput,
+        brakeInput,
+        landingCompression,
+        bumpCompression: (bumpCompressionL + bumpCompressionR) * 0.5,
+        airExtend,
+        grounded,
+      });
+    }
   }
 
   function update(rawDelta) {
@@ -2303,6 +2795,9 @@ export function createSkier(
   }
 
   reset();
+  rig.setOnGlbLoaded(() => {
+    updateRigPose(0.016, 0, 0, vel.length() || 11.5);
+  });
 
   return {
     group,

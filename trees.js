@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
   getDailySeed,
   getCourseCenterX,
@@ -936,6 +937,304 @@ function generateForestPlacements(rng) {
   return placements;
 }
 
+// ============================================================================
+// Realistic GLB Conifer Loader & Chunked Instanced Forest Builder
+// (alpine_fir.glb + alpine_pine.glb with PBR bark/needles, wind sway & snow)
+// ============================================================================
+
+const CONIFER_GLB_URLS = {
+  fir: './assets/models/alpine_fir.glb',
+  pine: './assets/models/alpine_pine.glb',
+};
+
+let cachedConiferAssetsPromise = null;
+
+function prepareConiferGeometry(sourceGeo, isFoliage) {
+  const geo = sourceGeo.clone();
+  const pos = geo.attributes.position;
+  const count = pos.count;
+  const heightNorm = new Float32Array(count);
+  const treeAO = new Float32Array(count);
+
+  geo.computeBoundingBox();
+  const maxY = Math.max(geo.boundingBox ? geo.boundingBox.max.y : 12.0, 1.0);
+
+  for (let i = 0; i < count; i += 1) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const hn = THREE.MathUtils.clamp(y / maxY, 0, 1);
+    heightNorm[i] = hn;
+
+    if (isFoliage) {
+      const radial = Math.hypot(x, z);
+      const outer = THREE.MathUtils.clamp(radial / 2.6, 0, 1);
+      treeAO[i] = THREE.MathUtils.clamp(0.46 + outer * 0.34 + hn * 0.24, 0.38, 1.0);
+    } else {
+      treeAO[i] = THREE.MathUtils.clamp(0.56 + hn * 0.36, 0.45, 0.96);
+    }
+  }
+
+  geo.setAttribute('aHeightNorm', new THREE.BufferAttribute(heightNorm, 1));
+  geo.setAttribute('aTreeAO', new THREE.BufferAttribute(treeAO, 1));
+  return geo;
+}
+
+function loadConiferAssets() {
+  if (cachedConiferAssetsPromise) return cachedConiferAssetsPromise;
+
+  const loader = new GLTFLoader();
+  const loadOne = (url) =>
+    loader.loadAsync(url).then((gltf) => {
+      let barkGeo = null;
+      let barkMat = null;
+      let foliageGeo = null;
+      let foliageMat = null;
+
+      gltf.scene.updateMatrixWorld(true);
+      gltf.scene.traverse((obj) => {
+        if (!obj.isMesh || !obj.geometry) return;
+        const name = (obj.name || '').toLowerCase();
+        const matName = (obj.material?.name || '').toLowerCase();
+        const isFoliage =
+          name.includes('foliage') ||
+          name.includes('leaf') ||
+          matName.includes('foliage') ||
+          Boolean(obj.material?.alphaTest > 0);
+
+        if (isFoliage && !foliageGeo) {
+          foliageGeo = prepareConiferGeometry(obj.geometry, true);
+          foliageMat = obj.material;
+        } else if (!isFoliage && !barkGeo) {
+          barkGeo = prepareConiferGeometry(obj.geometry, false);
+          barkMat = obj.material;
+        }
+      });
+
+      if (!barkGeo || !foliageGeo) {
+        throw new Error(`Conifer GLB missing bark or foliage mesh: ${url}`);
+      }
+      return { barkGeo, barkMat, foliageGeo, foliageMat };
+    });
+
+  cachedConiferAssetsPromise = Promise.all([
+    loadOne(CONIFER_GLB_URLS.fir),
+    loadOne(CONIFER_GLB_URLS.pine),
+  ]).then(([fir, pine]) => ({ fir, pine }));
+
+  return cachedConiferAssetsPromise;
+}
+
+function createGlbBarkMaterial(sourceMat, timeUniform) {
+  const mat = new THREE.MeshStandardMaterial({
+    map: sourceMat?.map ?? null,
+    normalMap: sourceMat?.normalMap ?? null,
+    normalScale: new THREE.Vector2(1.0, 1.0),
+    roughness: 0.92,
+    metalness: 0.0,
+    envMapIntensity: 0.25,
+  });
+
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = timeUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${WIND_VERTEX_PARS}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${WIND_VERTEX_BODY}`);
+    injectWorldVaryings(shader);
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying float vTreeAO;
+        varying float vSnowCoverage;
+        varying vec3 vTreeWorldNormal;`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        diffuseColor.rgb *= vTreeAO;
+        float barkSnow = smoothstep(0.42, 0.85, normalize(vTreeWorldNormal).y) * clamp(vSnowCoverage * 0.55, 0.0, 0.52);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.90, 0.94, 0.99), barkSnow);`,
+      );
+  };
+
+  return mat;
+}
+
+function createGlbFoliageMaterial(sourceMat, timeUniform, sunDirection) {
+  const mat = new THREE.MeshStandardMaterial({
+    map: sourceMat?.map ?? null,
+    normalMap: sourceMat?.normalMap ?? null,
+    normalScale: new THREE.Vector2(0.75, 0.75),
+    alphaTest: 0.36,
+    side: THREE.DoubleSide,
+    roughness: 0.76,
+    metalness: 0.0,
+    envMapIntensity: 0.44,
+  });
+
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = timeUniform;
+    shader.uniforms.uSunDir = { value: sunDirection.clone().normalize() };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${WIND_VERTEX_PARS}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${WIND_VERTEX_BODY}`);
+    injectWorldVaryings(shader);
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uSunDir;
+        varying float vHeightNorm;
+        varying float vTreeAO;
+        varying float vSnowCoverage;
+        varying vec3 vTreeWorldPos;
+        varying vec3 vTreeWorldNormal;`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        diffuseColor.rgb *= mix(0.68, 1.08, vTreeAO);
+        vec3 nw = normalize(vTreeWorldNormal);
+        // Natural alpine winter snow accumulation on upward-facing conifer sprays & crown tips
+        float upward = smoothstep(0.14, 0.74, abs(nw.y) * 0.45 + max(nw.y, 0.0) * 0.65);
+        float crownSnow = smoothstep(0.18, 0.95, vHeightNorm);
+        float snowNoise = fract(sin(dot(floor(vTreeWorldPos.xz * 4.5), vec2(12.9898, 78.233))) * 43758.5453);
+        float snowMask = clamp((upward * 0.68 + crownSnow * 0.36 + snowNoise * 0.14) * vSnowCoverage * 0.68, 0.0, 0.78);
+        snowMask = smoothstep(0.24, 0.72, snowMask) * 0.82;
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.96, 1.0), snowMask);`,
+      )
+      .replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        vec3 fnw = normalize(vTreeWorldNormal);
+        float boughSun = smoothstep(-0.18, 0.65, dot(fnw, uSunDir)) * smoothstep(0.40, 0.96, vTreeAO);
+        float crownLift = mix(0.86, 1.16, vHeightNorm);
+        reflectedLight.indirectDiffuse *= vec3(0.66, 0.78, 1.14);
+        reflectedLight.directDiffuse *= mix(vec3(0.88, 0.92, 0.98), vec3(1.20, 1.06, 0.86) * crownLift, boughSun);`,
+      );
+  };
+
+  return mat;
+}
+
+function createGlbFoliageDepthMaterial(sourceMat, timeUniform) {
+  const depthMat = new THREE.MeshDepthMaterial({
+    depthPacking: THREE.RGBADepthPacking,
+    map: sourceMat?.map ?? null,
+    alphaTest: 0.40,
+  });
+
+  depthMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = timeUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${WIND_VERTEX_PARS}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${WIND_VERTEX_BODY}`);
+  };
+
+  return depthMat;
+}
+
+function buildChunkedConiferInstancedMeshes(placements, speciesKey, asset, materials, glbScaleFactor) {
+  const chunkCount = 16;
+  const zStart = 60;
+  const zEnd = -3090;
+  const zSpan = zStart - zEnd;
+
+  const buckets = Array.from({ length: chunkCount }, () => []);
+  for (let i = 0; i < placements.length; i += 1) {
+    const p = placements[i];
+    const isPine = ((i * 2654435761) >>> 0) % 100 < 22;
+    if ((speciesKey === 'pine') !== isPine) continue;
+    const t = THREE.MathUtils.clamp((zStart - p.z) / zSpan, 0, 0.9999);
+    const cIdx = Math.floor(t * chunkCount);
+    buckets[cIdx].push(p);
+  }
+
+  const meshes = [];
+  const geometriesToDispose = [];
+  const dummy = new THREE.Object3D();
+  const minPt = new THREE.Vector3();
+  const maxPt = new THREE.Vector3();
+  const center = new THREE.Vector3();
+
+  for (let c = 0; c < chunkCount; c += 1) {
+    const list = buckets[c];
+    if (list.length === 0) continue;
+
+    const barkGeo = asset.barkGeo.clone();
+    const foliageGeo = asset.foliageGeo.clone();
+    const snowArr = new Float32Array(list.length);
+    for (let i = 0; i < list.length; i += 1) {
+      snowArr[i] = list[i].snowCoverage;
+    }
+    const snowAttr = new THREE.InstancedBufferAttribute(snowArr, 1);
+    barkGeo.setAttribute('aSnowCoverage', snowAttr);
+    foliageGeo.setAttribute('aSnowCoverage', snowAttr);
+    geometriesToDispose.push(barkGeo, foliageGeo);
+
+    const barkInst = new THREE.InstancedMesh(barkGeo, materials.barkMat, list.length);
+    const foliageInst = new THREE.InstancedMesh(foliageGeo, materials.foliageMat, list.length);
+
+    minPt.set(Infinity, Infinity, Infinity);
+    maxPt.set(-Infinity, -Infinity, -Infinity);
+
+    for (let i = 0; i < list.length; i += 1) {
+      const p = list[i];
+      const s = p.scale * glbScaleFactor;
+      const sy = s * p.stretchY;
+      dummy.position.set(p.x, p.y, p.z);
+      dummy.rotation.set(p.tiltX, p.rotY, p.tiltZ, 'YXZ');
+      dummy.scale.set(s, sy, s);
+      dummy.updateMatrix();
+
+      barkInst.setMatrixAt(i, dummy.matrix);
+      foliageInst.setMatrixAt(i, dummy.matrix);
+      barkInst.setColorAt(i, p.barkColor);
+      foliageInst.setColorAt(i, p.foliageColor);
+
+      const padXZ = 4.2 * s;
+      const padY = 12.6 * sy;
+      if (p.x - padXZ < minPt.x) minPt.x = p.x - padXZ;
+      if (p.y - 1.0 < minPt.y) minPt.y = p.y - 1.0;
+      if (p.z - padXZ < minPt.z) minPt.z = p.z - padXZ;
+      if (p.x + padXZ > maxPt.x) maxPt.x = p.x + padXZ;
+      if (p.y + padY > maxPt.y) maxPt.y = p.y + padY;
+      if (p.z + padXZ > maxPt.z) maxPt.z = p.z + padXZ;
+    }
+
+    barkInst.instanceMatrix.needsUpdate = true;
+    foliageInst.instanceMatrix.needsUpdate = true;
+    if (barkInst.instanceColor) barkInst.instanceColor.needsUpdate = true;
+    if (foliageInst.instanceColor) foliageInst.instanceColor.needsUpdate = true;
+
+    center.addVectors(minPt, maxPt).multiplyScalar(0.5);
+    const radius = center.distanceTo(maxPt);
+    const sphere = new THREE.Sphere(center.clone(), radius);
+    barkInst.boundingSphere = sphere.clone();
+    foliageInst.boundingSphere = sphere.clone();
+    barkInst.frustumCulled = true;
+    foliageInst.frustumCulled = true;
+
+    barkInst.castShadow = true;
+    barkInst.receiveShadow = true;
+    foliageInst.castShadow = true;
+    foliageInst.receiveShadow = true;
+    foliageInst.customDepthMaterial = materials.foliageDepthMat;
+
+    meshes.push({
+      barkInst,
+      foliageInst,
+      minZ: minPt.z,
+      maxZ: maxPt.z,
+    });
+  }
+
+  return { meshes, geometriesToDispose };
+}
+
 export function createForest(sunDirection = new THREE.Vector3(-0.7, 0.4, -0.5).normalize()) {
   const rng = createDailyForestRng();
   const placements = generateForestPlacements(rng);
@@ -1004,7 +1303,93 @@ export function createForest(sunDirection = new THREE.Vector3(-0.7, 0.4, -0.5).n
 
   const group = new THREE.Group();
   group.name = 'AlpinePineForest';
-  group.add(trunkMesh, foliageMesh, snowCapMesh);
+  const fallbackGroup = new THREE.Group();
+  fallbackGroup.name = 'ProceduralForestFallback';
+  fallbackGroup.add(trunkMesh, foliageMesh, snowCapMesh);
+  group.add(fallbackGroup);
+
+  let disposed = false;
+  const glbCleanup = {
+    meshes: [],
+    geometries: [],
+    materials: [],
+  };
+
+  // Progressively swap procedural forest to realistic chunked GLB conifers once loaded
+  loadConiferAssets()
+    .then(({ fir, pine }) => {
+      if (disposed) return;
+
+      const firMats = {
+        barkMat: createGlbBarkMaterial(fir.barkMat, timeUniform),
+        foliageMat: createGlbFoliageMaterial(fir.foliageMat, timeUniform, sunDirection),
+        foliageDepthMat: createGlbFoliageDepthMaterial(fir.foliageMat, timeUniform),
+      };
+      const pineMats = {
+        barkMat: createGlbBarkMaterial(pine.barkMat, timeUniform),
+        foliageMat: createGlbFoliageMaterial(pine.foliageMat, timeUniform, sunDirection),
+        foliageDepthMat: createGlbFoliageDepthMaterial(pine.foliageMat, timeUniform),
+      };
+
+      const firBuilt = buildChunkedConiferInstancedMeshes(placements, 'fir', fir, firMats, 0.80);
+      const pineBuilt = buildChunkedConiferInstancedMeshes(placements, 'pine', pine, pineMats, 0.82);
+
+      const glbGroup = new THREE.Group();
+      glbGroup.name = 'RealisticGLBConiferForest';
+      for (const ch of firBuilt.meshes) {
+        glbGroup.add(ch.barkInst, ch.foliageInst);
+        glbCleanup.meshes.push(ch);
+      }
+      for (const ch of pineBuilt.meshes) {
+        glbGroup.add(ch.barkInst, ch.foliageInst);
+        glbCleanup.meshes.push(ch);
+      }
+      group.add(glbGroup);
+      applyChunkCulling(lastRefZ);
+
+      glbCleanup.geometries.push(...firBuilt.geometriesToDispose, ...pineBuilt.geometriesToDispose);
+      glbCleanup.materials.push(
+        firMats.barkMat,
+        firMats.foliageMat,
+        firMats.foliageDepthMat,
+        pineMats.barkMat,
+        pineMats.foliageMat,
+        pineMats.foliageDepthMat,
+      );
+
+      // Remove procedural fallback meshes now that realistic GLB trees are live
+      group.remove(fallbackGroup);
+      trunkGeo.dispose();
+      foliageGeo.dispose();
+      snowCapGeo.dispose();
+      trunkMat.dispose();
+      foliageMat.dispose();
+      foliageDepthMat.dispose();
+      snowCapMat.dispose();
+      snowCapDepthMat.dispose();
+    })
+    .catch((err) => {
+      console.warn('GLB conifer forest load failed; keeping procedural fallback:', err);
+    });
+
+  let lastRefZ = 0;
+  function applyChunkCulling(refZ) {
+    const visMinZ = refZ - 540;
+    const visMaxZ = refZ + 85;
+    const shadMinZ = refZ - 140;
+    const shadMaxZ = refZ + 55;
+    for (let i = 0; i < glbCleanup.meshes.length; i += 1) {
+      const ch = glbCleanup.meshes[i];
+      const vis = ch.maxZ >= visMinZ && ch.minZ <= visMaxZ;
+      ch.barkInst.visible = vis;
+      ch.foliageInst.visible = vis;
+      if (vis) {
+        const cast = ch.maxZ >= shadMinZ && ch.minZ <= shadMaxZ;
+        ch.barkInst.castShadow = cast;
+        ch.foliageInst.castShadow = cast;
+      }
+    }
+  }
 
   // Spatial hash grid for O(1) physical tree collision checks
   const colCellSize = 6.0;
@@ -1051,19 +1436,30 @@ export function createForest(sunDirection = new THREE.Vector3(-0.7, 0.4, -0.5).n
     return null;
   }
 
-  function update(elapsedSeconds) {
+  function update(elapsedSeconds, refZ = lastRefZ) {
     timeUniform.value = elapsedSeconds;
+    if (typeof refZ === 'number' && Number.isFinite(refZ)) {
+      lastRefZ = refZ;
+      if (glbCleanup.meshes.length > 0) {
+        applyChunkCulling(refZ);
+      }
+    }
   }
 
   function dispose() {
-    trunkGeo.dispose();
-    foliageGeo.dispose();
-    snowCapGeo.dispose();
-    trunkMat.dispose();
-    foliageMat.dispose();
-    foliageDepthMat.dispose();
-    snowCapMat.dispose();
-    snowCapDepthMat.dispose();
+    disposed = true;
+    if (fallbackGroup.parent === group) {
+      trunkGeo.dispose();
+      foliageGeo.dispose();
+      snowCapGeo.dispose();
+      trunkMat.dispose();
+      foliageMat.dispose();
+      foliageDepthMat.dispose();
+      snowCapMat.dispose();
+      snowCapDepthMat.dispose();
+    }
+    for (const g of glbCleanup.geometries) g.dispose();
+    for (const m of glbCleanup.materials) m.dispose();
   }
 
   return {

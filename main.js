@@ -486,7 +486,7 @@ function init() {
     updateChaseCamera(delta, telemetry, skier.isPaused());
     updateSunTarget(telemetry.focusPoint);
     updateAtmosphere(elapsedSec);
-    forest.update(elapsedSec);
+    forest.update(elapsedSec, telemetry.z);
 
     renderFrame();
 
