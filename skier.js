@@ -1228,8 +1228,24 @@ function buildSkierRig(sunDirection) {
   let glbRig = null;
   let glbDisposed = false;
   let onGlbLoadedCallback = null;
+  let activeJacketColorId = DEFAULT_JACKET_COLOR_ID;
 
-  loadRealisticSkierGLBAssembly(sunDirection)
+  function applyProceduralJacketTint(hex) {
+    if (materials.jacket) materials.jacket.color.set(hex);
+    if (materials.sleeve) materials.sleeve.color.set(hex);
+  }
+
+  function setJacketColor(colorIdOrHex) {
+    const entry = getJacketColorEntry(colorIdOrHex);
+    activeJacketColorId = entry.id;
+    applyProceduralJacketTint(entry.hex);
+    if (glbRig?.setJacketColor) {
+      glbRig.setJacketColor(entry.hex);
+    }
+    return entry;
+  }
+
+  loadRealisticSkierGLBAssembly(sunDirection, getJacketColorEntry(activeJacketColorId).hex)
     .then((built) => {
       if (glbDisposed) {
         built.dispose();
@@ -1237,6 +1253,7 @@ function buildSkierRig(sunDirection) {
       }
 
       glbRig = built;
+      glbRig.setJacketColor(getJacketColorEntry(activeJacketColorId).hex);
 
       // Hide procedural fallback body & skis and mount realistic GLB skier + gear
       for (const node of proceduralBodyNodes) node.visible = false;
@@ -1291,6 +1308,8 @@ function buildSkierRig(sunDirection) {
     skiRight,
     skinnedMeshes: [torsoSkinnedMesh, legLSkinnedMesh, legRSkinnedMesh, armLSkinnedMesh, armRSkinnedMesh],
     getGlbRig: () => glbRig,
+    setJacketColor,
+    getJacketColor: () => activeJacketColorId,
     setOnGlbLoaded: (cb) => {
       onGlbLoadedCallback = cb;
       if (glbRig && cb) cb();
@@ -1300,9 +1319,81 @@ function buildSkierRig(sunDirection) {
 }
 
 // ============================================================================
-// 2b. Realistic GLB Skier + Alpine Equipment Loader & 80-Bone Bip01 Controller
-//     (Rocketbox rigged human + carving skis, boots, helmet, goggles & poles)
+// 2b. Realistic PBR Jacket Color Customization (14 Alpine Shell Colors)
+//     & Realistic GLB Skier + Alpine Equipment Loader (80-Bone Bip01 Rig)
 // ============================================================================
+
+export const DEFAULT_JACKET_COLOR_ID = 'deep-red';
+
+export const JACKET_COLORS = Object.freeze([
+  Object.freeze({ id: 'forest-green', name: 'Forest Green', hex: '#1f5c35' }),
+  Object.freeze({ id: 'deep-red', name: 'Deep Red', hex: '#a11d26' }),
+  Object.freeze({ id: 'baby-pink', name: 'Baby Pink', hex: '#f4b5c8' }),
+  Object.freeze({ id: 'mint-green', name: 'Mint Green', hex: '#86e0b5' }),
+  Object.freeze({ id: 'hot-pink', name: 'Hot Pink', hex: '#ea2c8b' }),
+  Object.freeze({ id: 'lemon-yellow', name: 'Lemon Yellow', hex: '#f4df4c' }),
+  Object.freeze({ id: 'sky-blue', name: 'Sky Blue', hex: '#59b8f5' }),
+  Object.freeze({ id: 'baby-blue', name: 'Baby Blue', hex: '#a7d8f7' }),
+  Object.freeze({ id: 'dark-brown', name: 'Dark Brown', hex: '#4d301d' }),
+  Object.freeze({ id: 'black', name: 'Black', hex: '#1d2129' }),
+  Object.freeze({ id: 'beige', name: 'Beige', hex: '#d8c6a8' }),
+  Object.freeze({ id: 'light-orange', name: 'Light Orange', hex: '#f69d42' }),
+  Object.freeze({ id: 'dark-orange', name: 'Dark Orange', hex: '#cc4e12' }),
+  Object.freeze({ id: 'lily-purple', name: 'Lily Purple', hex: '#9f73d6' }),
+]);
+
+export function getJacketColorEntry(idOrHex) {
+  if (typeof idOrHex === 'string') {
+    const clean = idOrHex.trim().toLowerCase();
+    const byId = JACKET_COLORS.find((c) => c.id === clean);
+    if (byId) return byId;
+    const byHex = JACKET_COLORS.find((c) => c.hex.toLowerCase() === clean);
+    if (byHex) return byHex;
+    if (/^#[0-9a-f]{6}$/i.test(clean)) {
+      return { id: 'custom', name: 'Custom', hex: clean };
+    }
+  }
+  return JACKET_COLORS.find((c) => c.id === DEFAULT_JACKET_COLOR_ID) || JACKET_COLORS[1];
+}
+
+/**
+ * Injects a luminance-preserving PBR fabric recolor shader onto the Rocketbox
+ * `m024_body` material. Recolors ONLY the crimson winter shell jacket pixels
+ * while leaving silver zippers, white/grey sleeve stripes, black ski pants,
+ * skin/hands, normal maps, roughness maps, and fabric fold shadows 100% intact!
+ */
+export function applyRealisticJacketRecolor(material, colorUniform) {
+  if (!material) return;
+  material.customProgramCacheKey = () => 'rocketbox-pbr-jacket-recolor-v1';
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uJacketColor = colorUniform;
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uJacketColor;`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        // Mask ONLY the red shell jacket fabric (excludes neutral zippers, stripes, black pants & warm-peach hands)
+        float jRedDom = diffuseColor.r - max(diffuseColor.g, diffuseColor.b);
+        float jSkinRatio = (diffuseColor.g - diffuseColor.b) / max(diffuseColor.r - diffuseColor.b, 0.0001);
+        float jNotSkin = 1.0 - smoothstep(0.18, 0.42, jSkinRatio);
+        float jMask = smoothstep(0.025, 0.115, jRedDom) * jNotSkin;
+
+        // Preserve original Rocketbox fabric fold shading, seam AO & specular texture depth
+        float jRawFold = clamp(diffuseColor.r / 0.165, 0.15, 1.95);
+        float jFoldShade = mix(pow(jRawFold, 0.72), jRawFold, 0.48);
+        float jTargetLuma = dot(uJacketColor, vec3(0.2126, 0.7152, 0.0722));
+        float jToneComp = mix(1.12, 0.92, smoothstep(0.04, 0.65, jTargetLuma));
+
+        vec3 jRecolored = uJacketColor * jFoldShade * jToneComp;
+        diffuseColor.rgb = mix(diffuseColor.rgb, jRecolored, jMask);`,
+      );
+  };
+  material.needsUpdate = true;
+}
 
 const SKIER_GLB_URLS = {
   human: './assets/models/skier_human_red.glb',
@@ -1371,7 +1462,10 @@ function findFirstMesh(root) {
   return found;
 }
 
-async function loadRealisticSkierGLBAssembly(sunDirection) {
+export async function loadRealisticSkierGLBAssembly(
+  sunDirection,
+  initialJacketHex = getJacketColorEntry(DEFAULT_JACKET_COLOR_ID).hex,
+) {
   const loader = new GLTFLoader();
   const [humanGltf, skisGltf, bootsGltf, helmetGltf, gogglesGltf, polesGltf] = await Promise.all([
     loader.loadAsync(SKIER_GLB_URLS.human),
@@ -1387,20 +1481,31 @@ async function loadRealisticSkierGLBAssembly(sunDirection) {
 
   const disposableGeos = [];
   const disposableMats = [];
+  const jacketColorUniform = { value: new THREE.Color(initialJacketHex) };
 
-  // Configure realistic PBR shadows and alpine lighting response on Rocketbox human
+  // Configure realistic PBR shadows, alpine lighting & fabric-preserving jacket recolor on Rocketbox human
   humanRoot.traverse((obj) => {
     if (obj.isMesh) {
       obj.castShadow = true;
       obj.receiveShadow = true;
       obj.frustumCulled = false;
-      if (obj.material) {
-        obj.material.envMapIntensity = 0.72;
-        if (obj.material.roughness !== undefined) {
-          obj.material.roughness = THREE.MathUtils.clamp(obj.material.roughness, 0.35, 0.85);
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      const nextMats = mats.map((m) => {
+        if (!m) return m;
+        const cloned = m.clone();
+        cloned.envMapIntensity = 0.72;
+        if (cloned.roughness !== undefined) {
+          cloned.roughness = THREE.MathUtils.clamp(cloned.roughness, 0.35, 0.85);
         }
-        obj.material.needsUpdate = true;
-      }
+        if ((cloned.name || '').toLowerCase().includes('body')) {
+          applyRealisticJacketRecolor(cloned, jacketColorUniform);
+        } else {
+          cloned.needsUpdate = true;
+        }
+        disposableMats.push(cloned);
+        return cloned;
+      });
+      obj.material = Array.isArray(obj.material) ? nextMats : nextMats[0];
     }
   });
 
@@ -1764,11 +1869,16 @@ async function loadRealisticSkierGLBAssembly(sunDirection) {
     });
   }
 
+  function setJacketColor(hex) {
+    jacketColorUniform.value.set(hex);
+  }
+
   return {
     bodyHolder,
     leftSkiGroup,
     rightSkiGroup,
     updatePose,
+    setJacketColor,
     dispose,
   };
 }
@@ -2520,14 +2630,52 @@ export function createSkier(
   let crashCause = null;
   let crashCallback = null;
 
+  // Multiplayer-only recovery state (solo still triggers the full restart crash screen!)
+  let multiplayerMode = false;
+  let multiplayerCrashCallback = null;
+  let crashRecoveryTimer = 0;
+  let recoveryPushTimer = 0;
+
   function computeStartHeading(z) {
     const x0 = getCourseCenterX(z);
     const x1 = getCourseCenterX(z - 18);
     return Math.atan2(-(x1 - x0), 18);
   }
 
-  function reset() {
-    const startX = getCourseCenterX(START_Z);
+  function findSafeMultiplayerRecoverySpot(curX, curZ) {
+    const targetZ = Math.min(START_Z - 1.5, curZ + 8.5);
+    const centerX = getCourseCenterX(targetZ);
+    const curOffset = THREE.MathUtils.clamp(curX - centerX, -15, 15);
+
+    const candidates = [
+      curOffset,
+      curOffset * 0.55,
+      0,
+      -4.5,
+      4.5,
+      -9.0,
+      9.0,
+      -13.5,
+      13.5,
+    ];
+
+    for (const off of candidates) {
+      const cx = centerX + off;
+      const cy = getTerrainHeight(cx, targetZ);
+      const rockFree = !obstacles?.isClearOfObstacles || obstacles.isClearOfObstacles(cx, targetZ, 2.3, false);
+      const treeFree = !forest?.checkCollision || !forest.checkCollision(cx, cy, targetZ, 1.35);
+      if (rockFree && treeFree) {
+        return { x: cx, y: cy, z: targetZ };
+      }
+    }
+    return { x: centerX, y: getTerrainHeight(centerX, targetZ), z: targetZ };
+  }
+
+  function reset(options = {}) {
+    const lateralOffset = typeof options?.lateralOffset === 'number' ? options.lateralOffset : 0;
+    const startSpeed = typeof options?.startSpeed === 'number' ? options.startSpeed : 11.5;
+
+    const startX = getCourseCenterX(START_Z) + lateralOffset;
     const startY = getTerrainHeight(startX, START_Z);
     pos.set(startX, startY, START_Z);
 
@@ -2538,9 +2686,9 @@ export function createSkier(
     getTerrainNormal(startX, START_Z, normal);
     smoothNormal.copy(normal);
 
-    vel.copy(fwd).multiplyScalar(11.5);
+    vel.copy(fwd).multiplyScalar(startSpeed);
     const hAhead = getTerrainHeight(startX + fwd.x * 2, START_Z + fwd.z * 2);
-    vel.y = ((hAhead - startY) / 2) * 11.5;
+    vel.y = ((hAhead - startY) / 2) * startSpeed;
 
     grounded = true;
     coyoteTimer = 0.12;
@@ -2567,13 +2715,15 @@ export function createSkier(
     bigAirActive = false;
     crashed = false;
     crashCause = null;
+    crashRecoveryTimer = 0;
+    recoveryPushTimer = 0;
 
     trails.clear();
     spray.clear();
     controls?.reset();
 
     focusPoint.set(pos.x + fwd.x * 8, pos.y, pos.z + fwd.z * 8);
-    updateRigPose(0.016, 0, 0, 11.5);
+    updateRigPose(0.016, 0, 0, startSpeed || 11.5);
   }
 
   /**
@@ -2603,14 +2753,22 @@ export function createSkier(
       1 - Math.exp(-dt * 12),
     );
 
-    // Rhythmic opening start double-pole push-off (first 1.85s after start)
+    // Rhythmic double-pole push-off out of the start gate OR after multiplayer obstacle recovery
     let startPushWeight = 0;
     let startPushPhase = 0;
-    if (grounded && !paused && runTime > 0.02 && runTime < 1.85 && brakeInput < 0.2) {
-      const rampIn = THREE.MathUtils.smoothstep(runTime, 0.02, 0.16);
-      const rampOut = 1.0 - THREE.MathUtils.smoothstep(runTime, 1.32, 1.85);
-      startPushWeight = rampIn * rampOut;
-      startPushPhase = runTime * Math.PI * 2.25;
+    if (grounded && !paused && brakeInput < 0.2) {
+      if (runTime > 0.02 && runTime < 1.85) {
+        const rampIn = THREE.MathUtils.smoothstep(runTime, 0.02, 0.16);
+        const rampOut = 1.0 - THREE.MathUtils.smoothstep(runTime, 1.32, 1.85);
+        startPushWeight = rampIn * rampOut;
+        startPushPhase = runTime * Math.PI * 2.25;
+      } else if (recoveryPushTimer > 0) {
+        const elapsed = 1.5 - recoveryPushTimer;
+        const rampIn = THREE.MathUtils.smoothstep(elapsed, 0.0, 0.15);
+        const rampOut = 1.0 - THREE.MathUtils.smoothstep(elapsed, 1.05, 1.5);
+        startPushWeight = rampIn * rampOut;
+        startPushPhase = elapsed * Math.PI * 2.35;
+      }
     }
 
     // Subtle inside-hand timing pole touch when initiating a carve into a new turn
@@ -2983,18 +3141,52 @@ export function createSkier(
       prevGroundVy = vel.y;
     }
 
+    if (crashRecoveryTimer > 0) crashRecoveryTimer = Math.max(0, crashRecoveryTimer - dt);
+    if (recoveryPushTimer > 0) {
+      recoveryPushTimer = Math.max(0, recoveryPushTimer - dt);
+      if (grounded && vel.length() < 7.5 && brakeInput < 0.2) {
+        // Gentle pole-push acceleration from 0 km/h so skier never stalls on a flat crest after crash recovery
+        vel.addScaledVector(fwd, 3.4 * dt);
+      }
+    }
+
     // Physical collision check against alpine granite rocks & side pine trees
     if (!finished && !crashed) {
       const hit =
         obstacles?.checkRockCollision(pos.x, pos.y, pos.z, 0.42) ||
         forest?.checkCollision(pos.x, pos.y, pos.z, 0.42);
       if (hit) {
-        crashed = true;
-        crashCause = hit.type;
-        paused = true;
-        spray.emitLandingBurst(pos, right, vel, 1.35);
-        vel.set(0, 0, 0);
-        crashCallback?.(hit);
+        if (multiplayerMode) {
+          if (crashRecoveryTimer <= 0) {
+            spray.emitLandingBurst(pos, right, vel, 1.3);
+            const safe = findSafeMultiplayerRecoverySpot(pos.x, pos.z);
+            pos.set(safe.x, safe.y, safe.z);
+            heading = computeStartHeading(safe.z);
+            fwd.set(-Math.sin(heading), 0, -Math.cos(heading)).normalize();
+            right.set(Math.cos(heading), 0, -Math.sin(heading)).normalize();
+            getTerrainNormal(safe.x, safe.z, normal);
+            smoothNormal.copy(normal);
+            vel.set(0, 0, 0);
+            prevGroundVy = 0;
+            grounded = true;
+            onRamp = false;
+            bigAirActive = false;
+            carveAngle = 0;
+            tuckAmount = 0;
+            crashRecoveryTimer = 1.65;
+            recoveryPushTimer = 1.5;
+            // Break carved ski trails cleanly across the uphill recovery jump
+            trails.update(pos, right, smoothNormal, false, 0, 0, 0);
+            multiplayerCrashCallback?.(hit);
+          }
+        } else {
+          crashed = true;
+          crashCause = hit.type;
+          paused = true;
+          spray.emitLandingBurst(pos, right, vel, 1.35);
+          vel.set(0, 0, 0);
+          crashCallback?.(hit);
+        }
       }
     }
 
@@ -3047,7 +3239,6 @@ export function createSkier(
       shoulderY: pos.y + rig.pelvisBone.position.y + 0.45,
       speedMs: speed,
       speedKmh: Math.round(speed * 3.6),
-      speedMph: Math.round(speed * 2.23694),
       altitudeMeters: Math.round(SUMMIT_ALTITUDE + pos.y),
       distanceMeters: Math.round(distanceRun),
       slopeDegrees: getTerrainSlopeDegrees(pos.x, pos.z),
@@ -3057,11 +3248,11 @@ export function createSkier(
       airborne: !grounded,
       bigAir: !grounded && bigAirActive,
       tucking: grounded && tuckAmount > 0.55,
+      recovering: crashRecoveryTimer > 0.65,
       finished,
       crashed,
       crashCause,
       maxSpeedKmh: Math.round(maxSpeedKmh),
-      maxSpeedMph: Math.round(maxSpeedKmh * 0.621371),
     };
   }
 
@@ -3077,8 +3268,24 @@ export function createSkier(
     getTelemetry() {
       return buildTelemetry(vel.length());
     },
+    setJacketColor(colorIdOrHex) {
+      return rig.setJacketColor(colorIdOrHex);
+    },
+    getJacketColor() {
+      return rig.getJacketColor();
+    },
+    setMultiplayerMode(enabled) {
+      multiplayerMode = Boolean(enabled);
+      return multiplayerMode;
+    },
+    isMultiplayerMode() {
+      return multiplayerMode;
+    },
     setOnCrash(cb) {
       crashCallback = typeof cb === 'function' ? cb : null;
+    },
+    setOnMultiplayerCrash(cb) {
+      multiplayerCrashCallback = typeof cb === 'function' ? cb : null;
     },
     isCrashed() {
       return crashed;

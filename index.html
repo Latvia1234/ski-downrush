@@ -64,6 +64,9 @@
             <button id="btn-intro-play" type="button" class="intro-btn intro-btn--primary">
               Play
             </button>
+            <button id="btn-intro-multiplayer" type="button" class="intro-btn intro-btn--multi">
+              Multiplayer
+            </button>
             <button id="btn-intro-leaderboard" type="button" class="intro-btn">
               Leaderboard
             </button>
@@ -73,6 +76,132 @@
           </div>
         </div>
       </section>
+
+      <!-- Multiplayer Create / Join Room Modal -->
+      <section
+        id="mp-menu-modal"
+        class="modal-backdrop"
+        hidden
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="mp-menu-heading"
+      >
+        <div class="hud-card modal-panel mp-menu-panel">
+          <header class="modal-header">
+            <div>
+              <h2 id="mp-menu-heading" class="modal-title">Multiplayer Race</h2>
+              <p class="modal-subtitle">Live head-to-head 3,000m alpine downhill race</p>
+            </div>
+            <button id="btn-mp-menu-close" type="button" class="modal-close-btn" aria-label="Back to menu">
+              &times;
+            </button>
+          </header>
+
+          <div class="mp-field-group">
+            <label for="mp-player-name" class="mp-field-label">Your Racer Name</label>
+            <input
+              id="mp-player-name"
+              type="text"
+              class="name-input"
+              maxlength="20"
+              placeholder="Alpine Racer"
+              autocomplete="username"
+            />
+          </div>
+
+          <div class="mp-option-card">
+            <div class="mp-option-copy">
+              <strong>Create a Room</strong>
+              <small>Host a private race room and share the 5-letter code with friends.</small>
+            </div>
+            <button id="btn-mp-create" type="button" class="intro-btn intro-btn--primary">
+              Create Room
+            </button>
+          </div>
+
+          <div class="settings-divider"></div>
+
+          <form id="mp-join-form" class="mp-option-card">
+            <div class="mp-option-copy">
+              <strong>Join a Room</strong>
+              <small>Enter the 5-character room code from your friend&rsquo;s screen.</small>
+            </div>
+            <div class="mp-join-row">
+              <label for="mp-room-code-input" class="sr-only">Room Code</label>
+              <input
+                id="mp-room-code-input"
+                type="text"
+                class="name-input mp-code-input"
+                maxlength="8"
+                placeholder="e.g. K7M9X"
+                autocomplete="off"
+                autocapitalize="characters"
+                spellcheck="false"
+                required
+              />
+              <button id="btn-mp-join" type="submit" class="ctrl-btn ctrl-btn--primary mp-join-submit">
+                Join Room
+              </button>
+            </div>
+          </form>
+
+          <p id="mp-menu-status" class="submit-status mp-status-msg" role="status" aria-live="polite"></p>
+        </div>
+      </section>
+
+      <!-- Multiplayer Live-Preview Room Lobby Drawer (keeps 3D skier & jacket visible!) -->
+      <aside
+        id="mp-lobby-panel"
+        class="hud-card settings-drawer mp-lobby-drawer"
+        hidden
+        aria-label="Multiplayer race room lobby"
+      >
+        <header class="settings-header">
+          <div>
+            <span class="mp-lobby-kicker">MULTIPLAYER ROOM</span>
+            <div class="mp-code-hero-row">
+              <strong id="mp-lobby-code" class="mp-lobby-code">-----</strong>
+              <button id="btn-mp-copy-code" type="button" class="preset-chip mp-copy-btn">
+                Copy
+              </button>
+            </div>
+          </div>
+          <button id="btn-mp-leave" type="button" class="ctrl-btn mp-leave-btn">
+            Leave
+          </button>
+        </header>
+
+        <div class="mp-lobby-section">
+          <div class="mp-section-head">
+            <span class="mp-field-label">Racers in Room</span>
+            <span id="mp-player-count" class="seed-pill">1 / 8</span>
+          </div>
+          <ul id="mp-roster-list" class="mp-roster-list"></ul>
+        </div>
+
+        <div class="settings-divider"></div>
+
+        <div class="mp-lobby-section">
+          <div class="mp-section-head">
+            <span class="mp-field-label">Jacket Colour</span>
+            <span id="mp-selected-color-name" class="mp-color-name">Deep Red</span>
+          </div>
+          <div id="mp-jacket-palette" class="mp-jacket-palette" role="radiogroup" aria-label="Choose ski jacket colour"></div>
+        </div>
+
+        <p id="mp-lobby-status" class="mp-lobby-hint" role="status" aria-live="polite">
+          Share the code so friends can join before starting.
+        </p>
+
+        <footer class="mp-lobby-footer">
+          <button id="btn-mp-start-race" type="button" class="intro-btn intro-btn--primary mp-start-btn">
+            Start Race
+          </button>
+          <p id="mp-guest-wait-note" class="mp-guest-wait" hidden>
+            Waiting for the host to start the race&hellip;
+          </p>
+        </footer>
+      </aside>
 
       <!-- Live-Preview Settings Drawer (positioned to keep skier & camera clearly visible) -->
       <aside
@@ -174,10 +303,10 @@
             </div>
             <div class="hud-card metric">
               <dt>Speed</dt>
-              <dd id="hud-speed">0 mph</dd>
+              <dd id="hud-speed">0 km/h</dd>
             </div>
             <div class="hud-card metric metric--pace">
-              <dt>vs Best</dt>
+              <dt id="hud-pace-label">vs Best</dt>
               <dd id="hud-pace" data-trend="neutral">Setting Pace</dd>
             </div>
           </dl>
@@ -203,6 +332,17 @@
         </div>
       </header>
 
+      <!-- Synchronized Multiplayer Race Countdown Banner -->
+      <div id="mp-countdown-overlay" class="mp-countdown-overlay" hidden aria-live="assertive">
+        <span id="mp-countdown-text" class="mp-countdown-text">3</span>
+      </div>
+
+      <!-- Multiplayer Obstacle Recovery Edge Flash & Non-Blocking Toast -->
+      <div id="mp-impact-flash" class="mp-impact-flash" hidden aria-hidden="true"></div>
+      <div id="mp-recovery-toast" class="hud-card mp-recovery-toast" hidden role="status" aria-live="polite">
+        Obstacle hit &mdash; moved back uphill &bull; Speed reset to 0 km/h
+      </div>
+
       <!-- Floating Checkpoint Split Banner -->
       <div id="split-toast" class="hud-card split-toast" hidden role="status" aria-live="polite">
         <span id="split-toast-title" class="split-toast-title">CP 1</span>
@@ -227,12 +367,46 @@
           <button id="btn-hud-settings" type="button" class="ctrl-btn">
             Settings
           </button>
+          <button id="btn-hud-leave-mp" type="button" class="ctrl-btn mp-leave-btn" hidden>
+            Leave Race
+          </button>
           <span class="controls-hint" aria-label="Touch and keyboard controls">
             <span class="hint-desktop">A/D Steer &bull; S Brake &bull; Space Jump</span>
             <span class="hint-touch">Left: Steer &bull; Right Tap: Jump &bull; Hold/Down: Brake</span>
           </span>
         </div>
       </nav>
+
+      <!-- Multiplayer Race Results & Winner Podium Modal -->
+      <section
+        id="mp-results-modal"
+        class="modal-backdrop"
+        hidden
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="mp-results-heading"
+      >
+        <div class="hud-card modal-panel">
+          <header class="modal-header">
+            <div>
+              <span class="mp-lobby-kicker">MULTIPLAYER FINISH</span>
+              <h2 id="mp-results-heading" class="modal-title">Race Complete!</h2>
+              <p id="mp-results-subtitle" class="modal-subtitle">Final race standings</p>
+            </div>
+          </header>
+
+          <ol id="mp-results-list" class="lb-list"></ol>
+
+          <footer class="modal-footer">
+            <button id="btn-mp-results-leave" type="button" class="ctrl-btn">
+              Back Home
+            </button>
+            <button id="btn-mp-rematch" type="button" class="ctrl-btn ctrl-btn--primary">
+              Back to Room Lobby
+            </button>
+          </footer>
+        </div>
+      </section>
 
       <!-- End-of-Run & Daily Top 10 Leaderboard Pop-up Panel -->
       <section
@@ -305,7 +479,7 @@
         </div>
       </section>
 
-      <!-- Semi-Red Obstacle Impact Screen (Rocks & Side Pine Trees) -->
+      <!-- Semi-Red Obstacle Impact Screen (Solo Mode Only: Rocks & Side Pine Trees) -->
       <section
         id="crash-overlay"
         class="crash-overlay"

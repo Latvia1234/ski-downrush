@@ -958,8 +958,9 @@ export function createDailyGame({ scene, skier, obstacles = null, ui }) {
   let nextSampleTime = 0;
   let currentSplits = [null, null, null];
   let finishHandled = false;
-  let completedRun = null; // { time, splits, ghostPoints, maxSpeedMph, isNewPB }
+  let completedRun = null; // { time, splits, ghostPoints, maxSpeedKmh, isNewPB }
   let splitToastTimer = 0;
+  let multiplayerActive = false;
 
   function setGhostEnabled(enabled) {
     ghostEnabled = Boolean(enabled);
@@ -1353,11 +1354,11 @@ export function createDailyGame({ scene, skier, obstacles = null, ui }) {
       }
     }
 
-    // Update live Cyan Ghost Skier mesh racing alongside player (unless disabled by user)
-    if (ghostEnabled && !skier.isPaused() && activeGhost?.ghostPoints?.length > 1) {
+    // Update live Cyan Ghost Skier mesh racing alongside player (hidden in multiplayer or when disabled)
+    if (!multiplayerActive && ghostEnabled && !skier.isPaused() && activeGhost?.ghostPoints?.length > 1) {
       const ghostSample = sampleGhostAtTime(activeGhost.ghostPoints, telemetry.runTime);
       ghostRig.setPose(ghostSample, elapsedSec);
-    } else if (ghostEnabled && skier.isPaused() && telemetry.runTime > 0.05 && activeGhost?.ghostPoints?.length > 1) {
+    } else if (!multiplayerActive && ghostEnabled && skier.isPaused() && telemetry.runTime > 0.05 && activeGhost?.ghostPoints?.length > 1) {
       // Keep ghost frozen in place while paused mid-run, but keep summit preview uncluttered on Intro/Settings
       const ghostSample = sampleGhostAtTime(activeGhost.ghostPoints, telemetry.runTime);
       ghostRig.setPose(ghostSample, elapsedSec);
@@ -1367,7 +1368,7 @@ export function createDailyGame({ scene, skier, obstacles = null, ui }) {
 
     // Compute live "Faster / Slower than best" pace delta at current downhill Z
     let liveDelta = null;
-    if (activeGhost?.ghostPoints?.length > 1 && telemetry.z < COURSE_START_Z - 15) {
+    if (!multiplayerActive && activeGhost?.ghostPoints?.length > 1 && telemetry.z < COURSE_START_Z - 15) {
       const refTimeAtZ = estimateGhostTimeAtZ(activeGhost.ghostPoints, telemetry.z);
       if (refTimeAtZ !== null) {
         liveDelta = telemetry.runTime - refTimeAtZ;
@@ -1377,6 +1378,17 @@ export function createDailyGame({ scene, skier, obstacles = null, ui }) {
     // Detect crossing Finish Gate (z <= -3000m)
     if (!finishHandled && telemetry.finished) {
       finishHandled = true;
+      if (multiplayerActive) {
+        return {
+          dailyDate,
+          liveDelta: null,
+          splits: currentSplits,
+          activeGhostLabel: null,
+          ghostEnabled,
+          finished: true,
+        };
+      }
+
       currentGhostPoints.push({
         t: telemetry.runTime,
         x: telemetry.x,
@@ -1393,7 +1405,7 @@ export function createDailyGame({ scene, skier, obstacles = null, ui }) {
         time: telemetry.runTime,
         splits: [...currentSplits],
         ghostPoints: currentGhostPoints,
-        maxSpeedMph: telemetry.maxSpeedMph,
+        maxSpeedKmh: telemetry.maxSpeedKmh,
         isNewPB,
       };
 
@@ -1403,7 +1415,7 @@ export function createDailyGame({ scene, skier, obstacles = null, ui }) {
           time: completedRun.time,
           splits: completedRun.splits,
           ghostPoints: completedRun.ghostPoints,
-          maxSpeedMph: completedRun.maxSpeedMph,
+          maxSpeedKmh: completedRun.maxSpeedKmh,
         };
         savePersonalBest(dailyDate, personalBest);
         if (!activeGhost || completedRun.time < activeGhost.time) {
@@ -1428,10 +1440,17 @@ export function createDailyGame({ scene, skier, obstacles = null, ui }) {
     dailyDate,
     update,
     resetRun: startFreshRun,
+    resetStateOnly: resetRunState,
     openLeaderboard: openLeaderboardModal,
     closeLeaderboard: closeModal,
     setGhostEnabled,
     isGhostEnabled,
+    setMultiplayerActive(active) {
+      multiplayerActive = Boolean(active);
+      if (multiplayerActive) {
+        ghostRig.root.visible = false;
+      }
+    },
     dispose() {
       courseVisuals.dispose();
       ghostRig.dispose();

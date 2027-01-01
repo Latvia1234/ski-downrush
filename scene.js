@@ -558,8 +558,8 @@ export function createScene(canvas) {
   let skier;
   const controls = createControls(canvas, {
     onRestart: () => {
-      if (!skier) return;
-      // Only handle keyboard R when already inside a run (main.js handles menu/crash state cleanly)
+      if (!skier || skier.isMultiplayerMode()) return;
+      // Only handle keyboard R when already inside a solo run (main.js handles menu/crash state cleanly)
       if (!skier.isPaused() || skier.isCrashed()) {
         skier.reset();
         chaseCamera.snap(skier.getTelemetry());
