@@ -5,11 +5,6 @@ import {
   getTerrainHeight,
   getTerrainNormal,
 } from './terrain.js';
-import {
-  getBarkPBRMaps,
-  getNeedlePBRMaps,
-  getSnowPBRMaps,
-} from './materials.js';
 
 // ============================================================================
 // Deterministic Daily Forest PRNG (Salted from Today's YYYY-MM-DD Seed)
@@ -31,13 +26,237 @@ function createDailyForestRng() {
 }
 
 // ============================================================================
-// Procedural Multi-Tier Radiating Bough Pine Geometry Builders (with UVs)
+// Procedural 512x512 Conifer Needle Bough, Snow Clump & Bark Canvas Textures
+// (Organic feathery pine-needle alpha silhouettes + rich fibrous bump detail)
 // ============================================================================
 
-function mergeTreeParts(parts) {
+let cachedPineTextures = null;
+
+function createPineTextures() {
+  if (cachedPineTextures) return cachedPineTextures;
+
+  const size = 512;
+  const rng = mulberry32(0x7c3e91a5);
+
+  // 1. Feathered Alpine Spruce Branch Albedo + Alpha + Bump
+  const branchCanvas = document.createElement('canvas');
+  const bumpCanvas = document.createElement('canvas');
+  const snowCanvas = document.createElement('canvas');
+  const snowBumpCanvas = document.createElement('canvas');
+  branchCanvas.width = bumpCanvas.width = snowCanvas.width = snowBumpCanvas.width = size;
+  branchCanvas.height = bumpCanvas.height = snowCanvas.height = snowBumpCanvas.height = size;
+
+  const bCtx = branchCanvas.getContext('2d');
+  const nCtx = bumpCanvas.getContext('2d');
+  const sCtx = snowCanvas.getContext('2d');
+  const snCtx = snowBumpCanvas.getContext('2d');
+
+  // Fill bump backgrounds dark neutral
+  nCtx.fillStyle = '#181818';
+  nCtx.fillRect(0, 0, size, size);
+  snCtx.fillStyle = '#202020';
+  snCtx.fillRect(0, 0, size, size);
+
+  // Helper: draw a feathery cluster of individual spruce needles along a twig segment
+  function drawNeedleTwig(x0, y0, x1, y1, needleLen, density, isOuter) {
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const len = Math.hypot(dx, dy);
+    const angle = Math.atan2(dy, dx);
+
+    // Central dark woody twig
+    bCtx.strokeStyle = '#3b291e';
+    bCtx.lineWidth = isOuter ? 3.2 : 5.0;
+    bCtx.lineCap = 'round';
+    bCtx.beginPath();
+    bCtx.moveTo(x0, y0);
+    bCtx.lineTo(x1, y1);
+    bCtx.stroke();
+
+    const steps = Math.max(8, Math.floor(len * density));
+    for (let i = 0; i <= steps; i += 1) {
+      const t = i / steps;
+      const px = x0 + dx * t;
+      const py = y0 + dy * t;
+      const taper = 1.0 - t * 0.42;
+
+      for (const side of [-1, 1]) {
+        const splay = side * (0.48 + rng() * 0.52);
+        const nAngle = angle + splay;
+        const nLen = needleLen * taper * (0.72 + rng() * 0.56);
+        const ex = px + Math.cos(nAngle) * nLen;
+        const ey = py + Math.sin(nAngle) * nLen;
+
+        // Rich layered alpine spruce greens (darker inner needles, fresher sunlit outer tips)
+        const shade = 0.68 + t * 0.34 + (rng() - 0.5) * 0.24;
+        const r = Math.round(THREE.MathUtils.clamp(38 * shade, 14, 92));
+        const g = Math.round(THREE.MathUtils.clamp(86 * shade, 36, 152));
+        const b = Math.round(THREE.MathUtils.clamp(68 * shade, 28, 128));
+
+        bCtx.strokeStyle = `rgb(${r},${g},${b})`;
+        bCtx.lineWidth = 2.4 + rng() * 1.8;
+        bCtx.beginPath();
+        bCtx.moveTo(px, py);
+        bCtx.lineTo(ex, ey);
+        bCtx.stroke();
+
+        // Matching high-contrast needle height in bump map
+        const bv = Math.round(135 + shade * 95);
+        nCtx.strokeStyle = `rgb(${bv},${bv},${bv})`;
+        nCtx.lineWidth = 2.0 + rng() * 1.4;
+        nCtx.beginPath();
+        nCtx.moveTo(px, py);
+        nCtx.lineTo(ex, ey);
+        nCtx.stroke();
+      }
+    }
+  }
+
+  // Main spine runs from bottom center (u=0.5, v=0.96 -> trunk) to top tip (u=0.5, v=0.05)
+  const rootX = size * 0.5;
+  const rootY = size * 0.96;
+  const tipY = size * 0.06;
+
+  // Draw 11 pairs of diverging feathery side boughs along the main branch spine
+  const pairCount = 11;
+  for (let p = 0; p < pairCount; p += 1) {
+    const frac = p / (pairCount - 1);
+    const sy = THREE.MathUtils.lerp(rootY - 18, tipY + 26, frac);
+    // Natural diamond/tear-drop pine bough silhouette (widest near 30% out from trunk, tapering to tip)
+    const envWidth = Math.sin(Math.pow(frac, 0.78) * Math.PI) * 0.92 + (1 - frac) * 0.25;
+    const twigSpan = size * 0.43 * Math.min(1.0, envWidth);
+
+    for (const side of [-1, 1]) {
+      const jitterY = (rng() - 0.5) * 14;
+      const forwardSweep = twigSpan * (0.42 + frac * 0.22);
+      const ex = rootX + side * twigSpan * (0.86 + rng() * 0.24);
+      const ey = sy - forwardSweep + jitterY;
+      drawNeedleTwig(rootX, sy, ex, ey, 22 + (1 - frac) * 10, 0.42, true);
+
+      // Secondary feathery sub-twigs branching off larger lower/mid lateral boughs
+      if (twigSpan > 95) {
+        const mx = THREE.MathUtils.lerp(rootX, ex, 0.52);
+        const my = THREE.MathUtils.lerp(sy, ey, 0.52);
+        drawNeedleTwig(
+          mx,
+          my,
+          mx + side * twigSpan * 0.30,
+          my - twigSpan * 0.34,
+          17,
+          0.45,
+          true,
+        );
+      }
+
+      // Organic snow pillow clumps clinging naturally along the upper spine & lateral twigs
+      const clumpSteps = 5;
+      for (let c = 0; c <= clumpSteps; c += 1) {
+        const ct = c / clumpSteps;
+        const cx = THREE.MathUtils.lerp(rootX, ex, ct * 0.88) + (rng() - 0.5) * 10;
+        const cy = THREE.MathUtils.lerp(sy, ey, ct * 0.88) + (rng() - 0.5) * 10;
+        const rad = (24 - frac * 9) * (1.0 - ct * 0.38) * (0.78 + rng() * 0.48);
+
+        const grad = sCtx.createRadialGradient(cx, cy - rad * 0.15, rad * 0.12, cx, cy, rad);
+        grad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+        grad.addColorStop(0.62, 'rgba(242, 248, 255, 0.96)');
+        grad.addColorStop(0.88, 'rgba(220, 234, 250, 0.58)');
+        grad.addColorStop(1.0, 'rgba(210, 226, 245, 0.0)');
+        sCtx.fillStyle = grad;
+        sCtx.beginPath();
+        sCtx.arc(cx, cy, rad, 0, Math.PI * 2);
+        sCtx.fill();
+
+        const bGrad = snCtx.createRadialGradient(cx, cy, 1, cx, cy, rad);
+        bGrad.addColorStop(0.0, 'rgba(245,245,245,0.9)');
+        bGrad.addColorStop(1.0, 'rgba(40,40,40,0.0)');
+        snCtx.fillStyle = bGrad;
+        snCtx.beginPath();
+        snCtx.arc(cx, cy, rad, 0, Math.PI * 2);
+        snCtx.fill();
+      }
+    }
+  }
+
+  // Central leader needle plume down the spine
+  drawNeedleTwig(rootX, rootY, rootX, tipY, 26, 0.45, false);
+
+  // Heavy spine snow ridge down the center of the bough
+  for (let i = 0; i < 18; i += 1) {
+    const t = i / 17;
+    const cx = rootX + (rng() - 0.5) * 14;
+    const cy = THREE.MathUtils.lerp(rootY - 26, tipY + 18, t);
+    const rad = THREE.MathUtils.lerp(36, 16, t) * (0.85 + rng() * 0.35);
+    const grad = sCtx.createRadialGradient(cx, cy - 3, 2, cx, cy, rad);
+    grad.addColorStop(0.0, 'rgba(255,255,255,1.0)');
+    grad.addColorStop(0.68, 'rgba(244,249,255,0.95)');
+    grad.addColorStop(1.0, 'rgba(215,230,248,0.0)');
+    sCtx.fillStyle = grad;
+    sCtx.beginPath();
+    sCtx.arc(cx, cy, rad, 0, Math.PI * 2);
+    sCtx.fill();
+  }
+
+  // 2. High-detail Fissured Matte Alpine Spruce Bark Texture (Albedo + Bump)
+  const barkCanvas = document.createElement('canvas');
+  const barkBumpCanvas = document.createElement('canvas');
+  barkCanvas.width = barkBumpCanvas.width = 256;
+  barkCanvas.height = barkBumpCanvas.height = 512;
+  const bkCtx = barkCanvas.getContext('2d');
+  const bknCtx = barkBumpCanvas.getContext('2d');
+
+  bkCtx.fillStyle = '#3c2a1f';
+  bkCtx.fillRect(0, 0, 256, 512);
+  bknCtx.fillStyle = '#606060';
+  bknCtx.fillRect(0, 0, 256, 512);
+
+  for (let i = 0; i < 420; i += 1) {
+    const bx = rng() * 256;
+    const by = rng() * 512;
+    const bw = 4 + rng() * 14;
+    const bh = 28 + rng() * 84;
+    const dark = rng() < 0.45;
+    bkCtx.fillStyle = dark
+      ? `rgba(${34 + Math.floor(rng() * 18)}, ${22 + Math.floor(rng() * 14)}, ${16 + Math.floor(rng() * 10)}, 0.72)`
+      : `rgba(${78 + Math.floor(rng() * 28)}, ${55 + Math.floor(rng() * 20)}, ${42 + Math.floor(rng() * 16)}, 0.65)`;
+    bkCtx.fillRect(bx, by, bw, bh);
+
+    bknCtx.fillStyle = dark ? 'rgba(28,28,28,0.8)' : 'rgba(215,215,215,0.75)';
+    bknCtx.fillRect(bx, by, bw, bh);
+  }
+
+  function makeTex(canvas, isSRGB, repeat = false) {
+    const tex = new THREE.CanvasTexture(canvas);
+    if (repeat) {
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+    }
+    if (isSRGB) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  cachedPineTextures = {
+    boughMap: makeTex(branchCanvas, true, false),
+    boughBump: makeTex(bumpCanvas, false, false),
+    snowMap: makeTex(snowCanvas, true, false),
+    snowBump: makeTex(snowBumpCanvas, false, false),
+    barkMap: makeTex(barkCanvas, true, true),
+    barkBump: makeTex(barkBumpCanvas, false, true),
+  };
+
+  return cachedPineTextures;
+}
+
+// ============================================================================
+// Multi-Tier Overlapping Drooping Branch Canopy Geometry with Baked Interior AO
+// ============================================================================
+
+const TREE_TOTAL_HEIGHT = 9.6;
+
+function mergeParts(parts) {
   let totalVerts = 0;
   let totalIndices = 0;
-
   for (const part of parts) {
     totalVerts += part.positions.length / 3;
     totalIndices += part.indices.length;
@@ -47,322 +266,272 @@ function mergeTreeParts(parts) {
   const normals = new Float32Array(totalVerts * 3);
   const uvs = new Float32Array(totalVerts * 2);
   const heightNorm = new Float32Array(totalVerts);
-  const outerFactor = new Float32Array(totalVerts);
+  const treeAO = new Float32Array(totalVerts);
   const indices = new Uint32Array(totalIndices);
 
-  let vOffset = 0;
-  let iOffset = 0;
+  let vOff = 0;
+  let iOff = 0;
 
   for (const part of parts) {
-    const vertCount = part.positions.length / 3;
-    positions.set(part.positions, vOffset * 3);
-    normals.set(part.normals, vOffset * 3);
-    uvs.set(part.uvs, vOffset * 2);
-    heightNorm.set(part.heightNorm, vOffset);
-    outerFactor.set(part.outerFactor, vOffset);
+    const vc = part.positions.length / 3;
+    positions.set(part.positions, vOff * 3);
+    normals.set(part.normals, vOff * 3);
+    uvs.set(part.uvs, vOff * 2);
+    heightNorm.set(part.heightNorm, vOff);
+    treeAO.set(part.treeAO, vOff);
 
     for (let i = 0; i < part.indices.length; i += 1) {
-      indices[iOffset + i] = part.indices[i] + vOffset;
+      indices[iOff + i] = part.indices[i] + vOff;
     }
-
-    vOffset += vertCount;
-    iOffset += part.indices.length;
+    vOff += vc;
+    iOff += part.indices.length;
   }
 
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-  geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  geometry.setAttribute('aHeightNorm', new THREE.BufferAttribute(heightNorm, 1));
-  geometry.setAttribute('aOuterFactor', new THREE.BufferAttribute(outerFactor, 1));
-  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
-  geometry.computeVertexNormals();
-  geometry.computeBoundingSphere();
-
-  return geometry;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setAttribute('aHeightNorm', new THREE.BufferAttribute(heightNorm, 1));
+  geo.setAttribute('aTreeAO', new THREE.BufferAttribute(treeAO, 1));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  return geo;
 }
 
-const TREE_TOTAL_HEIGHT = 9.2;
-
 /**
- * Tapered natural conifer trunk with flared buttress roots below y = 0 and clean UVs
- * for matte fissured wood bark normal & roughness maps.
+ * Natural flared-root gnarled trunk extending below y = 0 so trees stay deeply
+ * anchored on steep slopes and gullies.
  */
 function buildTrunkGeometry() {
-  const radialSegs = 8;
-  const heightRings = [
-    { y: -1.25, r: 0.36, bendX: 0.0, bendZ: 0.0 },
-    { y: 0.0, r: 0.27, bendX: 0.01, bendZ: 0.0 },
-    { y: 1.8, r: 0.21, bendX: 0.03, bendZ: -0.02 },
-    { y: 4.1, r: 0.145, bendX: 0.04, bendZ: 0.01 },
-    { y: 6.5, r: 0.085, bendX: 0.02, bendZ: 0.02 },
-    { y: 8.3, r: 0.03, bendX: 0.0, bendZ: 0.0 },
+  const radialSegs = 9;
+  const rings = [
+    { y: -1.35, r: 0.39, bx: 0.0, bz: 0.0 },
+    { y: 0.0, r: 0.28, bx: 0.01, bz: 0.0 },
+    { y: 2.0, r: 0.21, bx: 0.03, bz: -0.02 },
+    { y: 4.5, r: 0.145, bx: 0.04, bz: 0.01 },
+    { y: 7.0, r: 0.08, bx: 0.02, bz: 0.02 },
+    { y: 8.9, r: 0.028, bx: 0.0, bz: 0.0 },
   ];
 
   const positions = [];
   const normals = [];
   const uvs = [];
   const heightNorm = [];
-  const outerFactor = [];
+  const treeAO = [];
   const indices = [];
 
-  const ringCount = heightRings.length;
   const stride = radialSegs + 1;
-
-  for (let r = 0; r < ringCount; r += 1) {
-    const ring = heightRings[r];
+  for (let r = 0; r < rings.length; r += 1) {
+    const ring = rings[r];
     const hNorm = Math.max(0, ring.y / TREE_TOTAL_HEIGHT);
-    const vCoord = (ring.y + 1.25) / 3.2;
+    const vCoord = (ring.y + 1.35) / 3.0;
+    // Darker interior AO beneath dense lower branches
+    const ao = 0.42 + hNorm * 0.45;
 
     for (let s = 0; s <= radialSegs; s += 1) {
       const uCoord = s / radialSegs;
       const theta = uCoord * Math.PI * 2;
-      const flute = r <= 1 ? 1.0 + Math.sin(theta * 5.0) * 0.10 : 1.0;
+      const flute = r <= 1 ? 1.0 + Math.sin(theta * 5.0) * 0.12 : 1.0;
       const rad = ring.r * flute;
       const cos = Math.cos(theta);
       const sin = Math.sin(theta);
 
-      positions.push(ring.bendX + cos * rad, ring.y, ring.bendZ + sin * rad);
+      positions.push(ring.bx + cos * rad, ring.y, ring.bz + sin * rad);
       normals.push(cos, 0.1, sin);
       uvs.push(uCoord * 2.0, vCoord);
       heightNorm.push(hNorm);
-      outerFactor.push(0.0);
+      treeAO.push(ao);
     }
   }
 
-  for (let r = 0; r < ringCount - 1; r += 1) {
+  for (let r = 0; r < rings.length - 1; r += 1) {
     for (let s = 0; s < radialSegs; s += 1) {
       const a = r * stride + s;
       const b = a + 1;
       const c = (r + 1) * stride + s;
       const d = c + 1;
-
-      indices.push(a, c, b);
-      indices.push(b, c, d);
+      indices.push(a, c, b, b, c, d);
     }
   }
 
-  return mergeTreeParts([{ positions, normals, uvs, heightNorm, outerFactor, indices }]);
+  return mergeParts([{ positions, normals, uvs, heightNorm, treeAO, indices }]);
 }
 
-// 8 dense nested whorls of sculpted drooping alpine spruce boughs
-const BOUGH_WHORLS = [
-  { y: 1.55, count: 8, length: 2.72, width: 1.16, thickness: 0.38, droop: 0.82, twist: 0.12 },
-  { y: 2.52, count: 8, length: 2.40, width: 1.04, thickness: 0.35, droop: 0.72, twist: 0.56 },
-  { y: 3.48, count: 7, length: 2.08, width: 0.92, thickness: 0.32, droop: 0.62, twist: 1.08 },
-  { y: 4.44, count: 7, length: 1.74, width: 0.80, thickness: 0.29, droop: 0.50, twist: 0.34 },
-  { y: 5.38, count: 6, length: 1.40, width: 0.68, thickness: 0.25, droop: 0.39, twist: 0.92 },
-  { y: 6.28, count: 6, length: 1.06, width: 0.54, thickness: 0.22, droop: 0.29, twist: 0.18 },
-  { y: 7.12, count: 5, length: 0.74, width: 0.42, thickness: 0.18, droop: 0.18, twist: 0.76 },
-  { y: 7.90, count: 4, length: 0.44, width: 0.28, thickness: 0.14, droop: 0.10, twist: 0.25 },
+// 10 dense staggered whorls of arched drooping spruce branch fronds
+const BRANCH_WHORLS = [
+  { y: 1.45, count: 7, length: 2.95, width: 2.15, droop: 1.05, twist: 0.10 },
+  { y: 2.25, count: 7, length: 2.68, width: 1.98, droop: 0.94, twist: 0.56 },
+  { y: 3.08, count: 6, length: 2.38, width: 1.80, droop: 0.82, twist: 1.12 },
+  { y: 3.92, count: 6, length: 2.08, width: 1.62, droop: 0.70, twist: 0.34 },
+  { y: 4.76, count: 6, length: 1.78, width: 1.42, droop: 0.58, twist: 0.94 },
+  { y: 5.58, count: 5, length: 1.48, width: 1.22, droop: 0.46, twist: 0.22 },
+  { y: 6.38, count: 5, length: 1.18, width: 1.02, droop: 0.35, twist: 0.82 },
+  { y: 7.14, count: 4, length: 0.90, width: 0.82, droop: 0.24, twist: 0.16 },
+  { y: 7.84, count: 4, length: 0.64, width: 0.62, droop: 0.14, twist: 0.74 },
+  { y: 8.48, count: 3, length: 0.42, width: 0.44, droop: 0.06, twist: 0.30 },
 ];
 
-function addNeedleBough(part, yAttach, angle, length, width, thickness, droop, rollBias) {
+/**
+ * Adds a curved, arched, drooping 3D branch surface (4 lengthwise × 3 crosswise grid)
+ * so every conifer branch has natural arch, downward snow-weight droop, V-camber,
+ * and baked soft ambient occlusion darkening toward the inner trunk core.
+ */
+function addArchedBranchCard(part, yAttach, angle, length, width, droop, yLift, tierNorm, rollJitter) {
   const baseIdx = part.positions.length / 3;
   const cos = Math.cos(angle);
   const sin = Math.sin(angle);
   const tx = -sin;
   const tz = cos;
 
-  function pushVert(along, across, dy, outerVal, u, v) {
-    const x = cos * along + tx * across;
-    const z = sin * along + tz * across;
-    const y = yAttach + dy;
-    part.positions.push(x, y, z);
-    part.normals.push(0, 1, 0);
-    part.uvs.push(u, v);
-    part.heightNorm.push(Math.max(0, y / TREE_TOTAL_HEIGHT));
-    part.outerFactor.push(outerVal);
+  const segL = 3; // 4 lengthwise stations
+  const segW = 2; // 3 crosswise stations (left edge, central spine ridge, right edge)
+  const cols = segW + 1;
+
+  for (let il = 0; il <= segL; il += 1) {
+    const tL = il / segL; // 0 = trunk interior, 1 = outer drooping tip
+    const along = 0.05 + tL * length;
+
+    // Arch slightly upward near trunk, droop heavily downward under alpine snow, subtle spruce tip upturn
+    const arch = Math.sin(tL * Math.PI) * 0.18;
+    const droopCurve = Math.pow(tL, 1.55) * droop;
+    const tipCurl = tL > 0.75 ? Math.pow((tL - 0.75) / 0.25, 2) * 0.16 : 0;
+
+    // Baked soft interior AO: deep shadowed green near trunk/lower whorls -> bright outer sunlit tips
+    const radialAO = THREE.MathUtils.lerp(0.28, 1.06, Math.pow(tL, 0.72));
+    const heightAO = THREE.MathUtils.lerp(0.76, 1.08, tierNorm);
+
+    for (let iw = 0; iw <= segW; iw += 1) {
+      const u = iw / segW; // 0..1
+      const signed = (u - 0.5) * 2; // -1, 0, +1
+      const across = signed * width * 0.5;
+
+      // Cross-section dome camber (spine higher than outer drooping needles)
+      const camberY = (1 - Math.abs(signed)) * (0.14 + yLift * 0.35) - Math.abs(signed) * 0.12 * tL;
+      const rollY = signed * rollJitter;
+
+      const x = cos * along + tx * across;
+      const z = sin * along + tz * across;
+      const y = yAttach + arch - droopCurve + tipCurl + camberY + rollY + yLift;
+
+      // UV: v=1 at trunk root, v=0 at branch tip (matches our canvas texture orientation!)
+      const v = 1.0 - tL;
+
+      part.positions.push(x, y, z);
+      part.normals.push(0, 1, 0);
+      part.uvs.push(u, v);
+      part.heightNorm.push(Math.max(0, y / TREE_TOTAL_HEIGHT));
+      part.treeAO.push(radialAO * heightAO * (0.9 + 0.1 * (1 - Math.abs(signed))));
+    }
   }
 
-  pushVert(0.08, 0.0, 0.12, 0.08, 0.5, 0.0);
-
-  const midAlong = length * 0.46;
-  const midDroop = -droop * 0.34;
-  const halfW = width * 0.5;
-  pushVert(midAlong, 0.0, midDroop + thickness * 0.45, 0.62, 0.5, 0.46);
-  pushVert(midAlong, halfW, midDroop - 0.08 + rollBias, 0.78, 1.0, 0.46);
-  pushVert(midAlong, 0.0, midDroop - thickness * 0.68, 0.18, 0.5, 0.46);
-  pushVert(midAlong, -halfW, midDroop - 0.08 - rollBias, 0.78, 0.0, 0.46);
-
-  const outAlong = length * 0.78;
-  const outDroop = -droop * 0.76;
-  const outHalfW = width * 0.34;
-  pushVert(outAlong, 0.0, outDroop + thickness * 0.22, 0.88, 0.5, 0.78);
-  pushVert(outAlong, outHalfW, outDroop - 0.06, 0.94, 0.85, 0.78);
-  pushVert(outAlong, 0.0, outDroop - thickness * 0.34, 0.32, 0.5, 0.78);
-  pushVert(outAlong, -outHalfW, outDroop - 0.06, 0.94, 0.15, 0.78);
-
-  pushVert(length, 0.0, -droop + 0.05, 1.0, 0.5, 1.0);
-
-  const i = baseIdx;
-  part.indices.push(
-    i + 0, i + 2, i + 1,
-    i + 0, i + 3, i + 2,
-    i + 0, i + 4, i + 3,
-    i + 0, i + 1, i + 4,
-    i + 1, i + 2, i + 6, i + 1, i + 6, i + 5,
-    i + 2, i + 3, i + 7, i + 2, i + 7, i + 6,
-    i + 3, i + 4, i + 8, i + 3, i + 8, i + 7,
-    i + 4, i + 1, i + 5, i + 4, i + 5, i + 8,
-    i + 5, i + 6, i + 9,
-    i + 6, i + 7, i + 9,
-    i + 7, i + 8, i + 9,
-    i + 8, i + 5, i + 9,
-  );
+  for (let il = 0; il < segL; il += 1) {
+    for (let iw = 0; iw < segW; iw += 1) {
+      const a = baseIdx + il * cols + iw;
+      const b = a + 1;
+      const c = baseIdx + (il + 1) * cols + iw;
+      const d = c + 1;
+      part.indices.push(a, c, b, b, c, d);
+    }
+  }
 }
 
-function addSnowPillow(part, yAttach, angle, length, width, thickness, droop, rollBias, tierNorm) {
-  const baseIdx = part.positions.length / 3;
-  const cos = Math.cos(angle);
-  const sin = Math.sin(angle);
-  const tx = -sin;
-  const tz = cos;
+/**
+ * Adds vertical crossed apical leader cards at the very crown tip so silhouettes
+ * end in natural feathery alpine spruce spires.
+ */
+function addSpireLeader(foliagePart, snowPart) {
+  const y0 = 8.45;
+  const y1 = TREE_TOTAL_HEIGHT;
+  const halfW = 0.36;
 
-  function pushVert(along, across, dy, u, v) {
-    const x = cos * along + tx * across;
-    const z = sin * along + tz * across;
-    const y = yAttach + dy;
-    part.positions.push(x, y, z);
-    part.normals.push(0, 1, 0);
-    part.uvs.push(u, v);
-    part.heightNorm.push(Math.max(0, y / TREE_TOTAL_HEIGHT));
-    part.outerFactor.push(0.32 + tierNorm * 0.68);
-  }
+  for (let k = 0; k < 2; k += 1) {
+    const a = (k * Math.PI) * 0.5 + 0.3;
+    const dx = Math.cos(a) * halfW;
+    const dz = Math.sin(a) * halfW;
 
-  const lift = 0.068;
-  const capThick = 0.145 + tierNorm * 0.065;
-
-  pushVert(0.14, 0.0, 0.15 + lift, 0.5, 0.0);
-
-  const midAlong = length * 0.45;
-  const midDroop = -droop * 0.33;
-  const halfW = width * 0.44;
-  pushVert(midAlong, 0.0, midDroop + thickness * 0.45 + capThick, 0.5, 0.45);
-  pushVert(midAlong, halfW, midDroop - 0.01 + rollBias + lift * 0.5, 1.0, 0.45);
-  pushVert(midAlong, -halfW, midDroop - 0.01 - rollBias + lift * 0.5, 0.0, 0.45);
-
-  const outAlong = length * 0.76;
-  const outDroop = -droop * 0.74;
-  const outHalfW = width * 0.29;
-  pushVert(outAlong, 0.0, outDroop + thickness * 0.22 + capThick * 0.72, 0.5, 0.76);
-  pushVert(outAlong, outHalfW, outDroop - 0.01 + lift * 0.3, 0.85, 0.76);
-  pushVert(outAlong, -outHalfW, outDroop - 0.01 + lift * 0.3, 0.15, 0.76);
-
-  pushVert(length * 0.96, 0.0, -droop + 0.09, 0.5, 1.0);
-
-  const i = baseIdx;
-  part.indices.push(
-    i + 0, i + 2, i + 1,
-    i + 0, i + 1, i + 3,
-    i + 1, i + 2, i + 5,
-    i + 1, i + 5, i + 4,
-    i + 3, i + 1, i + 4,
-    i + 3, i + 4, i + 6,
-    i + 4, i + 5, i + 7,
-    i + 6, i + 4, i + 7,
-  );
-}
-
-function addCrownSpire(foliagePart, snowPart) {
-  const segs = 5;
-  const yBase = 8.1;
-  const yTip = TREE_TOTAL_HEIGHT;
-
-  const fBase = foliagePart.positions.length / 3;
-  foliagePart.positions.push(0, yTip, 0);
-  foliagePart.normals.push(0, 1, 0);
-  foliagePart.uvs.push(0.5, 1.0);
-  foliagePart.heightNorm.push(1.0);
-  foliagePart.outerFactor.push(1.0);
-
-  for (let s = 0; s < segs; s += 1) {
-    const a = (s / segs) * Math.PI * 2;
-    const r = 0.28 * (0.85 + 0.15 * Math.cos(a * 3));
-    foliagePart.positions.push(Math.cos(a) * r, yBase, Math.sin(a) * r);
-    foliagePart.normals.push(Math.cos(a), 0.5, Math.sin(a));
-    foliagePart.uvs.push(s / segs, 0.0);
-    foliagePart.heightNorm.push(yBase / TREE_TOTAL_HEIGHT);
-    foliagePart.outerFactor.push(0.85);
-  }
-  for (let s = 0; s < segs; s += 1) {
-    const next = (s + 1) % segs;
-    foliagePart.indices.push(fBase, fBase + 1 + next, fBase + 1 + s);
-  }
-
-  const sBase = snowPart.positions.length / 3;
-  snowPart.positions.push(0, yTip + 0.12, 0);
-  snowPart.normals.push(0, 1, 0);
-  snowPart.uvs.push(0.5, 1.0);
-  snowPart.heightNorm.push(1.0);
-  snowPart.outerFactor.push(1.0);
-
-  for (let s = 0; s < segs; s += 1) {
-    const a = (s / segs) * Math.PI * 2;
-    const r = 0.24;
-    snowPart.positions.push(Math.cos(a) * r, yBase + 0.28, Math.sin(a) * r);
-    snowPart.normals.push(Math.cos(a), 0.65, Math.sin(a));
-    snowPart.uvs.push(s / segs, 0.0);
-    snowPart.heightNorm.push((yBase + 0.28) / TREE_TOTAL_HEIGHT);
-    snowPart.outerFactor.push(1.0);
-  }
-  for (let s = 0; s < segs; s += 1) {
-    const next = (s + 1) % segs;
-    snowPart.indices.push(sBase, sBase + 1 + next, sBase + 1 + s);
+    for (const [target, lift] of [
+      [foliagePart, 0.0],
+      [snowPart, 0.08],
+    ]) {
+      const b = target.positions.length / 3;
+      target.positions.push(
+        -dx, y0 + lift, -dz,
+        dx, y0 + lift, dz,
+        -dx * 0.35, y1 + lift, -dz * 0.35,
+        dx * 0.35, y1 + lift, dz * 0.35,
+      );
+      target.normals.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
+      target.uvs.push(0.15, 0.95, 0.85, 0.95, 0.25, 0.05, 0.75, 0.05);
+      target.heightNorm.push(y0 / TREE_TOTAL_HEIGHT, y0 / TREE_TOTAL_HEIGHT, 1.0, 1.0);
+      target.treeAO.push(0.85, 0.85, 1.08, 1.08);
+      target.indices.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+    }
   }
 }
 
 function buildPineCanopyGeometries() {
-  const foliagePart = { positions: [], normals: [], uvs: [], heightNorm: [], outerFactor: [], indices: [] };
-  const snowPart = { positions: [], normals: [], uvs: [], heightNorm: [], outerFactor: [], indices: [] };
+  const foliagePart = { positions: [], normals: [], uvs: [], heightNorm: [], treeAO: [], indices: [] };
+  const snowPart = { positions: [], normals: [], uvs: [], heightNorm: [], treeAO: [], indices: [] };
 
-  const protoRng = mulberry32(0x51a7c9e3);
+  const protoRng = mulberry32(0x61b2d4e9);
 
-  for (let wIdx = 0; wIdx < BOUGH_WHORLS.length; wIdx += 1) {
-    const w = BOUGH_WHORLS[wIdx];
-    const tierNorm = wIdx / (BOUGH_WHORLS.length - 1);
+  for (let wIdx = 0; wIdx < BRANCH_WHORLS.length; wIdx += 1) {
+    const w = BRANCH_WHORLS[wIdx];
+    const tierNorm = wIdx / (BRANCH_WHORLS.length - 1);
 
     for (let b = 0; b < w.count; b += 1) {
-      const jitterAngle = (protoRng() - 0.5) * 0.28;
+      const jitterAngle = (protoRng() - 0.5) * 0.30;
       const angle = w.twist + (b / w.count) * Math.PI * 2 + jitterAngle;
-      const lenVar = w.length * (0.88 + protoRng() * 0.24);
-      const widthVar = w.width * (0.90 + protoRng() * 0.20);
-      const yVar = w.y + (protoRng() - 0.5) * 0.20;
-      const droopVar = w.droop * (0.88 + protoRng() * 0.24);
-      const rollBias = (protoRng() - 0.5) * 0.08;
+      const lenVar = w.length * (0.86 + protoRng() * 0.28);
+      const widthVar = w.width * (0.88 + protoRng() * 0.24);
+      const yVar = w.y + (protoRng() - 0.5) * 0.24;
+      const droopVar = w.droop * (0.85 + protoRng() * 0.30);
+      const rollJitter = (protoRng() - 0.5) * 0.14;
 
-      addNeedleBough(foliagePart, yVar, angle, lenVar, widthVar, w.thickness, droopVar, rollBias);
-      addSnowPillow(snowPart, yVar, angle, lenVar, widthVar, w.thickness, droopVar, rollBias, tierNorm);
+      // Primary lush feathered spruce branch frond
+      addArchedBranchCard(foliagePart, yVar, angle, lenVar, widthVar, droopVar, 0.0, tierNorm, rollJitter);
+
+      // Thick white snow cap resting cleanly above the upper surface of the drooping branch
+      addArchedBranchCard(
+        snowPart,
+        yVar,
+        angle,
+        lenVar * 0.94,
+        widthVar * 0.92,
+        droopVar * 0.96,
+        0.095 + tierNorm * 0.045,
+        tierNorm,
+        rollJitter * 0.85,
+      );
     }
   }
 
-  addCrownSpire(foliagePart, snowPart);
+  addSpireLeader(foliagePart, snowPart);
 
   return {
-    foliageGeo: mergeTreeParts([foliagePart]),
-    snowCapGeo: mergeTreeParts([snowPart]),
+    foliageGeo: mergeParts([foliagePart]),
+    snowCapGeo: mergeParts([snowPart]),
   };
 }
 
 // ============================================================================
-// Shared Wind Sway Vertex Shader & Distinct PBR Materials (Bark, Needles, Snow)
+// Wind-Sway Vertex Shader (World-Space Per-Tree Gust Phase) & PBR Materials
 // ============================================================================
 
-const WIND_SWAY_VERTEX_PARS = /* glsl */ `
+const WIND_VERTEX_PARS = /* glsl */ `
 uniform float uTime;
 attribute float aHeightNorm;
-attribute float aOuterFactor;
+attribute float aTreeAO;
 attribute float aSnowCoverage;
-varying float vHeightNorm;
-varying float vOuterFactor;
+varying float vTreeAO;
 varying float vSnowCoverage;
 varying vec3 vTreeWorldPos;
 varying vec3 vTreeWorldNormal;
 `;
 
-const WIND_SWAY_VERTEX_BODY = /* glsl */ `
-vHeightNorm = aHeightNorm;
-vOuterFactor = aOuterFactor;
+const WIND_VERTEX_BODY = /* glsl */ `
+vTreeAO = aTreeAO;
 vSnowCoverage = aSnowCoverage;
 
 vec3 instOrigin = vec3(0.0);
@@ -370,209 +539,212 @@ vec3 instOrigin = vec3(0.0);
   instOrigin = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
 #endif
 
+// Per-tree phase offset by world position so rolling gusts ripple across the forest
 float flex = aHeightNorm * aHeightNorm;
-float gustPhase = uTime * 1.15 + instOrigin.x * 0.042 + instOrigin.z * 0.031;
-float flutterPhase = uTime * 2.45 + instOrigin.x * 0.13 - instOrigin.z * 0.09 + position.y * 0.85;
+float worldPhase = instOrigin.x * 0.048 + instOrigin.z * 0.036;
+float primaryGust = sin(uTime * 1.18 + worldPhase) * 0.24 + sin(uTime * 0.52 + worldPhase * 0.65 + 1.4) * 0.12;
+float boughFlutter = sin(uTime * 2.75 + worldPhase * 2.3 + position.y * 0.9) * 0.045;
 
-float swayX = (sin(gustPhase) * 0.20 + sin(gustPhase * 0.47 + 1.3) * 0.10 + sin(flutterPhase) * 0.035 * aOuterFactor) * flex;
-float swayZ = (cos(gustPhase * 0.85 + 0.6) * 0.14 + cos(flutterPhase * 0.9) * 0.025 * aOuterFactor) * flex;
+float swayX = (primaryGust + boughFlutter) * flex;
+float swayZ = (cos(uTime * 0.92 + worldPhase + 0.7) * 0.15 + boughFlutter * 0.65) * flex;
 
 transformed.x += swayX;
 transformed.z += swayZ;
-transformed.y -= (swayX * swayX + swayZ * swayZ) * 0.18;
+transformed.y -= (swayX * swayX + swayZ * swayZ) * 0.16;
 `;
 
-function applyWindWorldVaryings(shader) {
+function injectWorldVaryings(shader) {
   shader.vertexShader = shader.vertexShader.replace(
     '#include <worldpos_vertex>',
     `#include <worldpos_vertex>
-    vec4 treeWp = vec4(transformed, 1.0);
+    vec4 twp = vec4(transformed, 1.0);
     #ifdef USE_INSTANCING
-      treeWp = instanceMatrix * treeWp;
+      twp = instanceMatrix * twp;
     #endif
-    treeWp = modelMatrix * treeWp;
-    vTreeWorldPos = treeWp.xyz;
+    twp = modelMatrix * twp;
+    vTreeWorldPos = twp.xyz;
 
-    vec3 treeWn = objectNormal;
+    vec3 twn = objectNormal;
     #ifdef USE_INSTANCING
-      treeWn = mat3(instanceMatrix) * treeWn;
+      twn = mat3(instanceMatrix) * twn;
     #endif
-    vTreeWorldNormal = normalize(mat3(modelMatrix) * treeWn);`,
+    vTreeWorldNormal = normalize(mat3(modelMatrix) * twn);`,
   );
 }
 
-function createTrunkMaterial(timeUniform) {
-  const barkMaps = getBarkPBRMaps();
-  const material = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    normalMap: barkMaps.normalMap,
-    normalScale: new THREE.Vector2(1.15, 1.15),
-    roughnessMap: barkMaps.roughnessMap,
-    roughness: 0.95,
+function createTrunkMaterial(timeUniform, textures) {
+  const mat = new THREE.MeshStandardMaterial({
+    map: textures.barkMap,
+    bumpMap: textures.barkBump,
+    bumpScale: 0.08,
+    roughness: 0.94,
     metalness: 0.0,
-    envMapIntensity: 0.25,
+    envMapIntensity: 0.22,
   });
 
-  material.onBeforeCompile = (shader) => {
+  mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = timeUniform;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\n${WIND_SWAY_VERTEX_PARS}`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${WIND_SWAY_VERTEX_BODY}`);
-    applyWindWorldVaryings(shader);
+      .replace('#include <common>', `#include <common>\n${WIND_VERTEX_PARS}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${WIND_VERTEX_BODY}`);
+    injectWorldVaryings(shader);
 
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
-        varying float vHeightNorm;
-        varying vec3 vTreeWorldPos;`,
+        varying float vTreeAO;`,
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        float barkGrain = 0.82 + 0.18 * sin(vTreeWorldPos.x * 18.0 + vTreeWorldPos.z * 18.0 + sin(vTreeWorldPos.y * 5.0));
-        float baseShade = mix(0.66, 1.0, smoothstep(0.0, 0.28, vHeightNorm));
-        diffuseColor.rgb *= barkGrain * baseShade;`,
+        diffuseColor.rgb *= vTreeAO;`,
       );
   };
 
-  return material;
+  return mat;
 }
 
-function createFoliageMaterial(timeUniform) {
-  const needleMaps = getNeedlePBRMaps();
-  const material = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    normalMap: needleMaps.normalMap,
-    normalScale: new THREE.Vector2(0.85, 0.85),
-    roughnessMap: needleMaps.roughnessMap,
-    roughness: 0.90,
+function createFoliageMaterial(timeUniform, textures) {
+  const mat = new THREE.MeshStandardMaterial({
+    map: textures.boughMap,
+    bumpMap: textures.boughBump,
+    bumpScale: 0.09,
+    alphaTest: 0.42,
+    side: THREE.DoubleSide,
+    roughness: 0.86,
     metalness: 0.0,
-    envMapIntensity: 0.34,
+    envMapIntensity: 0.35,
   });
 
-  material.onBeforeCompile = (shader) => {
+  mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = timeUniform;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\n${WIND_SWAY_VERTEX_PARS}`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${WIND_SWAY_VERTEX_BODY}`);
-    applyWindWorldVaryings(shader);
+      .replace('#include <common>', `#include <common>\n${WIND_VERTEX_PARS}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${WIND_VERTEX_BODY}`);
+    injectWorldVaryings(shader);
 
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
-        varying float vHeightNorm;
-        varying float vOuterFactor;
+        varying float vTreeAO;
         varying float vSnowCoverage;
-        varying vec3 vTreeWorldPos;
-        varying vec3 vTreeWorldNormal;
-
-        float pineHash(vec2 p) {
-          p = fract(p * vec2(127.1, 311.7));
-          p += dot(p, p + 34.23);
-          return fract(p.x * p.y);
-        }`,
+        varying vec3 vTreeWorldNormal;`,
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        vec3 nWorld = normalize(vTreeWorldNormal);
+        // Apply baked soft interior AO darkening toward the trunk core
+        diffuseColor.rgb *= vTreeAO;
 
-        float needleNoise = pineHash(floor(vTreeWorldPos.xz * 9.0 + vTreeWorldPos.y * 7.0));
-        float boughAO = mix(0.40, 1.14, clamp(vOuterFactor, 0.0, 1.0));
-        float crownLift = mix(0.82, 1.16, clamp(vHeightNorm, 0.0, 1.0));
-        vec3 needleColor = diffuseColor.rgb * boughAO * crownLift * (0.85 + 0.26 * needleNoise);
-
-        // Fine frost & wind-blown snow dusting on upward-facing pine needles
-        float upFacing = smoothstep(0.42, 0.88, nWorld.y);
-        float frostDust = upFacing * clamp((vSnowCoverage - 0.28) * 0.50, 0.0, 0.44) * smoothstep(0.35, 0.95, vOuterFactor);
-        vec3 frostColor = vec3(0.89, 0.93, 0.99);
-
-        diffuseColor.rgb = mix(needleColor, frostColor, frostDust);`,
+        // Subtle windblown frost dusting on upward-facing outer needles
+        vec3 nw = normalize(vTreeWorldNormal);
+        float frost = smoothstep(0.45, 0.9, nw.y) * clamp((vSnowCoverage - 0.35) * 0.34, 0.0, 0.32) * smoothstep(0.55, 1.0, vTreeAO);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.88, 0.93, 0.99), frost);`,
       )
       .replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
-        // Cool blue/violet alpine shadow depth + warm golden sun spill on sunlit needles
-        reflectedLight.indirectDiffuse *= vec3(0.75, 0.85, 1.10);
-        reflectedLight.directDiffuse *= vec3(1.09, 1.01, 0.89);`,
+        reflectedLight.indirectDiffuse *= vec3(0.74, 0.84, 1.12);
+        reflectedLight.directDiffuse *= vec3(1.08, 1.00, 0.89);`,
       );
   };
 
-  return material;
+  return mat;
 }
 
-function createSnowCapMaterial(timeUniform, sunDirection) {
-  const snowMaps = getSnowPBRMaps();
-  const material = new THREE.MeshStandardMaterial({
-    color: 0xf4f8ff,
-    normalMap: snowMaps.normalMap,
-    normalScale: new THREE.Vector2(0.55, 0.55),
-    roughnessMap: snowMaps.roughnessMap,
-    roughness: 0.42,
-    metalness: 0.02,
-    envMapIntensity: 0.86,
+/**
+ * Alpha-tested depth material with matching wind sway so cast shadows under
+ * every spruce tree display crisp feathered conifer branch silhouettes.
+ */
+function createFoliageDepthMaterial(timeUniform, textures) {
+  const depthMat = new THREE.MeshDepthMaterial({
+    depthPacking: THREE.RGBADepthPacking,
+    map: textures.boughMap,
+    alphaTest: 0.45,
   });
 
-  material.onBeforeCompile = (shader) => {
+  depthMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = timeUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${WIND_VERTEX_PARS}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${WIND_VERTEX_BODY}`);
+  };
+
+  return depthMat;
+}
+
+function createSnowCapMaterial(timeUniform, sunDirection, textures) {
+  const mat = new THREE.MeshStandardMaterial({
+    map: textures.snowMap,
+    bumpMap: textures.snowBump,
+    bumpScale: 0.07,
+    alphaTest: 0.38,
+    side: THREE.DoubleSide,
+    roughness: 0.38,
+    metalness: 0.02,
+    envMapIntensity: 0.88,
+  });
+
+  mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = timeUniform;
     shader.uniforms.uSunDir = { value: sunDirection.clone().normalize() };
 
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\n${WIND_SWAY_VERTEX_PARS}`)
+      .replace('#include <common>', `#include <common>\n${WIND_VERTEX_PARS}`)
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-        float tierWeight = mix(0.55, 1.0, aOuterFactor);
-        float snowScale = clamp(aSnowCoverage * tierWeight, 0.25, 1.18);
-        transformed.xz *= mix(0.70, 1.05, clamp(snowScale, 0.0, 1.0));
-        transformed.y += (snowScale - 0.72) * 0.09;
-        ${WIND_SWAY_VERTEX_BODY}`,
+        // Per-tree snow load variation on upper branch snow hoods
+        float snowScale = clamp(aSnowCoverage, 0.42, 1.18);
+        transformed.xz *= mix(0.80, 1.06, clamp(snowScale, 0.0, 1.0));
+        transformed.y += (snowScale - 0.78) * 0.06;
+        ${WIND_VERTEX_BODY}`,
       );
-    applyWindWorldVaryings(shader);
+    injectWorldVaryings(shader);
 
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
         uniform vec3 uSunDir;
-        varying float vSnowCoverage;
+        varying float vTreeAO;
         varying vec3 vTreeWorldPos;
         varying vec3 vTreeWorldNormal;`,
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        float puffShade = 0.88 + 0.12 * clamp(vTreeWorldNormal.y, 0.0, 1.0);
-        diffuseColor.rgb = mix(vec3(0.84, 0.89, 0.97), vec3(0.99, 0.99, 1.0), puffShade);`,
+        // Subtle blue-white snow depth tinted gently by interior branch AO
+        diffuseColor.rgb *= mix(0.82, 1.0, clamp(vTreeAO, 0.0, 1.0));`,
       )
       .replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
-        reflectedLight.indirectDiffuse *= vec3(0.69, 0.81, 1.12);
-        reflectedLight.directDiffuse *= vec3(1.10, 1.02, 0.89);
+        reflectedLight.indirectDiffuse *= vec3(0.68, 0.80, 1.14);
+        reflectedLight.directDiffuse *= vec3(1.10, 1.02, 0.88);
 
-        vec3 nWorld = normalize(vTreeWorldNormal);
-        vec3 vDir = normalize(cameraPosition - vTreeWorldPos);
-        vec3 hVec = normalize(uSunDir + vDir);
-        float rimGlint = pow(max(dot(nWorld, hVec), 0.0), 48.0) * smoothstep(0.1, 0.5, dot(nWorld, uSunDir));
-        reflectedLight.directSpecular += vec3(1.08, 0.98, 0.84) * rimGlint * 0.48;`,
+        vec3 nw = normalize(vTreeWorldNormal);
+        vec3 vd = normalize(cameraPosition - vTreeWorldPos);
+        vec3 hv = normalize(uSunDir + vd);
+        float glint = pow(max(dot(nw, hv), 0.0), 52.0) * smoothstep(0.08, 0.48, dot(nw, uSunDir));
+        reflectedLight.directSpecular += vec3(1.12, 1.02, 0.88) * glint * 0.52;`,
       );
   };
 
-  return material;
+  return mat;
 }
 
 // ============================================================================
-// Natural Winding Ski Corridor & Dense Alpine Forest Scattering
+// Deterministic Daily Alpine Forest Placement (Scale 0.7x–1.5x, Natural Corridor)
 // ============================================================================
 
 function generateForestPlacements(rng) {
   const zStart = 55;
   const zEnd = -3080;
   const maxLateral = 138;
-  const maxSlopeCos = Math.cos(THREE.MathUtils.degToRad(34.5));
+  const maxSlopeCos = Math.cos(THREE.MathUtils.degToRad(34.0));
 
   const corridorPhaseA = rng() * Math.PI * 2;
   const corridorPhaseB = rng() * Math.PI * 2;
@@ -585,7 +757,7 @@ function generateForestPlacements(rng) {
     );
   }
 
-  const cellSize = 4.0;
+  const cellSize = 4.2;
   const occupied = new Map();
 
   function gridKey(cx, cz) {
@@ -605,9 +777,7 @@ function generateForestPlacements(rng) {
           const pt = bucket[i];
           const ddx = x - pt.x;
           const ddz = z - pt.z;
-          if (ddx * ddx + ddz * ddz < minDistSq) {
-            return true;
-          }
+          if (ddx * ddx + ddz * ddz < minDistSq) return true;
         }
       }
     }
@@ -627,19 +797,20 @@ function generateForestPlacements(rng) {
   }
 
   const placements = [];
-  const targetCount = 3600;
-  const maxAttempts = 42000;
+  const targetCount = 3400;
+  const maxAttempts = 40000;
   const normalTmp = new THREE.Vector3();
 
-  const foliagePalette = [
-    new THREE.Color(0x112b1f),
-    new THREE.Color(0x153424),
-    new THREE.Color(0x102927),
-    new THREE.Color(0x1b3b26),
-    new THREE.Color(0x0d2219),
+  // Subtle evergreen tint multipliers (applied atop the richly painted pine branch texture)
+  const foliageTints = [
+    new THREE.Color(0x90baa4),
+    new THREE.Color(0x88b498),
+    new THREE.Color(0x80ada9),
+    new THREE.Color(0x9bc09c),
+    new THREE.Color(0x789e8c),
   ];
 
-  const barkBase = new THREE.Color(0x3f2c21);
+  const barkBase = new THREE.Color(0xdccbc0);
 
   function tryPlaceTree(x, z, biasScale = 1.0) {
     if (z > zStart || z < zEnd) return false;
@@ -649,57 +820,52 @@ function generateForestPlacements(rng) {
     const absDx = Math.abs(dx);
     const clearHalf = getClearCorridorHalfWidth(z);
 
-    if (absDx < clearHalf) return false;
-    if (absDx > maxLateral) return false;
+    if (absDx < clearHalf || absDx > maxLateral) return false;
 
     const edgeDist = absDx - clearHalf;
-    if (edgeDist < 7.5 && rng() > edgeDist / 7.5) {
-      return false;
-    }
+    if (edgeDist < 7.5 && rng() > edgeDist / 7.5) return false;
 
     getTerrainNormal(x, z, normalTmp);
-    if (normalTmp.y < maxSlopeCos) {
-      return false;
-    }
+    if (normalTmp.y < maxSlopeCos) return false;
 
-    const rawScale = 0.7 + rng() * 0.7;
-    const scale = THREE.MathUtils.clamp(rawScale * biasScale, 0.7, 1.4);
-    const minSpacing = 2.65 * (0.65 + scale * 0.35);
+    // Scale 0.7x to 1.5x per instance
+    const rawScale = 0.7 + rng() * 0.8;
+    const scale = THREE.MathUtils.clamp(rawScale * biasScale, 0.7, 1.5);
+    const minSpacing = 2.8 * (0.65 + scale * 0.35);
 
-    if (hasNearbyTree(x, z, minSpacing)) {
-      return false;
-    }
+    if (hasNearbyTree(x, z, minSpacing)) return false;
 
     const y = getTerrainHeight(x, z);
     registerTree(x, z);
 
-    const tiltX = normalTmp.z * 0.14 + (rng() - 0.5) * 0.11;
-    const tiltZ = -normalTmp.x * 0.14 + (rng() - 0.5) * 0.11;
+    const tiltX = normalTmp.z * 0.14 + (rng() - 0.5) * 0.12;
+    const tiltZ = -normalTmp.x * 0.14 + (rng() - 0.5) * 0.12;
     const rotY = rng() * Math.PI * 2;
-    const stretchY = 0.9 + rng() * 0.22;
+    const stretchY = 0.88 + rng() * 0.26;
 
-    const baseHue = foliagePalette[Math.floor(rng() * foliagePalette.length)].clone();
+    // Foliage hue & luminance variation per instance
+    const tint = foliageTints[Math.floor(rng() * foliageTints.length)].clone();
     const hsl = { h: 0, s: 0, l: 0 };
-    baseHue.getHSL(hsl);
-    baseHue.setHSL(
-      (hsl.h + (rng() - 0.5) * 0.032 + 1) % 1,
-      THREE.MathUtils.clamp(hsl.s + (rng() - 0.5) * 0.14, 0.20, 0.58),
-      THREE.MathUtils.clamp(hsl.l + (rng() - 0.5) * 0.06, 0.07, 0.21),
+    tint.getHSL(hsl);
+    tint.setHSL(
+      (hsl.h + (rng() - 0.5) * 0.04 + 1) % 1,
+      THREE.MathUtils.clamp(hsl.s + (rng() - 0.5) * 0.14, 0.12, 0.45),
+      THREE.MathUtils.clamp(hsl.l + (rng() - 0.5) * 0.12, 0.46, 0.78),
     );
 
-    const barkColor = barkBase.clone().multiplyScalar(0.78 + rng() * 0.38);
-    const snowCoverage = 0.42 + rng() * 0.76;
+    const barkColor = barkBase.clone().multiplyScalar(0.75 + rng() * 0.35);
+    const snowCoverage = 0.48 + rng() * 0.72;
 
     placements.push({
       x,
-      y: y - 0.18,
+      y: y - 0.20,
       z,
       scale,
       stretchY,
       rotY,
       tiltX,
       tiltZ,
-      foliageColor: baseHue,
+      foliageColor: tint,
       barkColor,
       snowCoverage,
     });
@@ -716,16 +882,13 @@ function generateForestPlacements(rng) {
     const flankOffset = clearHalf + Math.pow(u, 1.85) * (maxLateral - clearHalf);
     const seedX = centerX + side * flankOffset;
 
-    const placedLeader = tryPlaceTree(seedX, z, 1.0);
-    if (!placedLeader) continue;
+    if (!tryPlaceTree(seedX, z, 1.0)) continue;
 
     const clusterSize = rng() < 0.68 ? 2 + Math.floor(rng() * 4) : 0;
     for (let c = 0; c < clusterSize && placements.length < targetCount; c += 1) {
       const angle = rng() * Math.PI * 2;
-      const dist = 2.9 + rng() * 5.2;
-      const cx = seedX + Math.cos(angle) * dist;
-      const cz = z + Math.sin(angle) * dist;
-      tryPlaceTree(cx, cz, 0.85 + rng() * 0.3);
+      const dist = 3.0 + rng() * 5.4;
+      tryPlaceTree(seedX + Math.cos(angle) * dist, z + Math.sin(angle) * dist, 0.85 + rng() * 0.32);
     }
   }
 
@@ -736,6 +899,7 @@ export function createForest(sunDirection = new THREE.Vector3(-0.7, 0.4, -0.5).n
   const rng = createDailyForestRng();
   const placements = generateForestPlacements(rng);
   const count = placements.length;
+  const textures = createPineTextures();
 
   const trunkGeo = buildTrunkGeometry();
   const { foliageGeo, snowCapGeo } = buildPineCanopyGeometries();
@@ -751,9 +915,10 @@ export function createForest(sunDirection = new THREE.Vector3(-0.7, 0.4, -0.5).n
 
   const timeUniform = { value: 0 };
 
-  const trunkMat = createTrunkMaterial(timeUniform);
-  const foliageMat = createFoliageMaterial(timeUniform);
-  const snowCapMat = createSnowCapMaterial(timeUniform, sunDirection);
+  const trunkMat = createTrunkMaterial(timeUniform, textures);
+  const foliageMat = createFoliageMaterial(timeUniform, textures);
+  const foliageDepthMat = createFoliageDepthMaterial(timeUniform, textures);
+  const snowCapMat = createSnowCapMaterial(timeUniform, sunDirection, textures);
 
   const trunkMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, count);
   const foliageMesh = new THREE.InstancedMesh(foliageGeo, foliageMat, count);
@@ -763,6 +928,7 @@ export function createForest(sunDirection = new THREE.Vector3(-0.7, 0.4, -0.5).n
   trunkMesh.receiveShadow = true;
   foliageMesh.castShadow = true;
   foliageMesh.receiveShadow = true;
+  foliageMesh.customDepthMaterial = foliageDepthMat;
   snowCapMesh.castShadow = false;
   snowCapMesh.receiveShadow = true;
 
@@ -807,6 +973,7 @@ export function createForest(sunDirection = new THREE.Vector3(-0.7, 0.4, -0.5).n
     snowCapGeo.dispose();
     trunkMat.dispose();
     foliageMat.dispose();
+    foliageDepthMat.dispose();
     snowCapMat.dispose();
   }
 

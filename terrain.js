@@ -1,8 +1,7 @@
 import * as THREE from 'three';
-import { getSnowPBRMaps, getRockPBRMaps } from './materials.js';
 
 // ============================================================================
-// Deterministic Daily Seed (YYYY-MM-DD UTC) & Seeded 2D Gradient Noise (fBM)
+// Deterministic Daily Seed (YYYY-MM-DD UTC) & Smooth C2 Gradient fBM Noise
 // ============================================================================
 
 function getUtcDateString() {
@@ -32,7 +31,6 @@ const DAILY_DATE_STRING = getUtcDateString();
 const DAILY_SEED_INT = hashDateString(DAILY_DATE_STRING);
 const prng = mulberry32(DAILY_SEED_INT);
 
-// Build seeded permutation & 2D unit gradient table for smooth C2 Perlin noise
 const PERM = new Uint8Array(512);
 const GRAD_X = new Float32Array(256);
 const GRAD_Y = new Float32Array(256);
@@ -56,7 +54,6 @@ const GRAD_Y = new Float32Array(256);
   }
 }
 
-// Daily course curve parameters derived deterministically from today's seed
 const COURSE_PARAMS = Object.freeze({
   startZ: 70,
   endZ: -3160,
@@ -149,6 +146,210 @@ function ridgedFbm2D(x, z, octaves = 4) {
 }
 
 // ============================================================================
+// High-Resolution (512x512) Procedural Canvas PBR Textures for Snow & Granite
+// (Albedo, NormalMap, RoughnessMap — seamlessly tileable for close-up clarity)
+// ============================================================================
+
+function hashTile(x, y, seed) {
+  let n = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 1442695041);
+  n = (n ^ (n >>> 13)) >>> 0;
+  n = Math.imul(n, 1274126177) >>> 0;
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+
+function tileValueNoise(u, v, px, py, seed) {
+  const fx = u * px;
+  const fy = v * py;
+  const x0 = Math.floor(fx);
+  const y0 = Math.floor(fy);
+  const tx = fx - x0;
+  const ty = fy - y0;
+  const sx = tx * tx * (3 - 2 * tx);
+  const sy = ty * ty * (3 - 2 * ty);
+
+  const xi0 = ((x0 % px) + px) % px;
+  const xi1 = (xi0 + 1) % px;
+  const yi0 = ((y0 % py) + py) % py;
+  const yi1 = (yi0 + 1) % py;
+
+  const a = hashTile(xi0, yi0, seed);
+  const b = hashTile(xi1, yi0, seed);
+  const c = hashTile(xi0, yi1, seed);
+  const d = hashTile(xi1, yi1, seed);
+
+  return lerp(lerp(a, b, sx), lerp(c, d, sx), sy);
+}
+
+function tileFbm(u, v, px, py, octaves, seed) {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let freq = 1;
+  for (let i = 0; i < octaves; i += 1) {
+    sum += amp * tileValueNoise(u, v, px * freq, py * freq, seed + i * 53);
+    norm += amp;
+    freq *= 2;
+    amp *= 0.5;
+  }
+  return sum / norm;
+}
+
+function makeCanvasTexture(canvas, isColor = false) {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  if (isColor) {
+    tex.colorSpace = THREE.SRGBColorSpace;
+  }
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function generateCanvasPBRSet(size, sampleFn, normalStrength) {
+  const albedoCanvas = document.createElement('canvas');
+  const normalCanvas = document.createElement('canvas');
+  const roughCanvas = document.createElement('canvas');
+  albedoCanvas.width = normalCanvas.width = roughCanvas.width = size;
+  albedoCanvas.height = normalCanvas.height = roughCanvas.height = size;
+
+  const aCtx = albedoCanvas.getContext('2d');
+  const nCtx = normalCanvas.getContext('2d');
+  const rCtx = roughCanvas.getContext('2d');
+
+  const aImg = aCtx.createImageData(size, size);
+  const nImg = nCtx.createImageData(size, size);
+  const rImg = rCtx.createImageData(size, size);
+
+  const heights = new Float32Array(size * size);
+  const out = { h: 0, r: 0, g: 0, b: 0, rough: 0.5 };
+
+  for (let y = 0; y < size; y += 1) {
+    const v = y / size;
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size;
+      const idx = y * size + x;
+      sampleFn(u, v, out);
+      heights[idx] = out.h;
+
+      const p = idx * 4;
+      aImg.data[p] = Math.max(0, Math.min(255, Math.round(out.r * 255)));
+      aImg.data[p + 1] = Math.max(0, Math.min(255, Math.round(out.g * 255)));
+      aImg.data[p + 2] = Math.max(0, Math.min(255, Math.round(out.b * 255)));
+      aImg.data[p + 3] = 255;
+
+      const rv = Math.max(0, Math.min(255, Math.round(out.rough * 255)));
+      rImg.data[p] = rv;
+      rImg.data[p + 1] = rv;
+      rImg.data[p + 2] = rv;
+      rImg.data[p + 3] = 255;
+    }
+  }
+
+  for (let y = 0; y < size; y += 1) {
+    const y0 = (y - 1 + size) % size;
+    const y1 = (y + 1) % size;
+    for (let x = 0; x < size; x += 1) {
+      const x0 = (x - 1 + size) % size;
+      const x1 = (x + 1) % size;
+
+      const hL = heights[y * size + x0];
+      const hR = heights[y * size + x1];
+      const hD = heights[y0 * size + x];
+      const hU = heights[y1 * size + x];
+
+      const dx = (hL - hR) * normalStrength;
+      const dy = (hD - hU) * normalStrength;
+      const dz = 1.0;
+      const inv = 1 / Math.hypot(dx, dy, dz);
+
+      const p = (y * size + x) * 4;
+      nImg.data[p] = Math.round((dx * inv * 0.5 + 0.5) * 255);
+      nImg.data[p + 1] = Math.round((dy * inv * 0.5 + 0.5) * 255);
+      nImg.data[p + 2] = Math.round((dz * inv * 0.5 + 0.5) * 255);
+      nImg.data[p + 3] = 255;
+    }
+  }
+
+  aCtx.putImageData(aImg, 0, 0);
+  nCtx.putImageData(nImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
+
+  return {
+    albedoMap: makeCanvasTexture(albedoCanvas, true),
+    normalMap: makeCanvasTexture(normalCanvas, false),
+    roughnessMap: makeCanvasTexture(roughCanvas, false),
+  };
+}
+
+let cachedTerrainTextures = null;
+
+function getHighResTerrainTextures() {
+  if (cachedTerrainTextures) return cachedTerrainTextures;
+
+  // 512x512 Wind-Packed Alpine Snow (sastrugi wind-carved ripples, subtle corduroy/powder grain)
+  const snow = generateCanvasPBRSet(
+    512,
+    (u, v, out) => {
+      const macroDrift = tileFbm(u, v, 4, 8, 4, 107);
+      // Directional wind-carved sastrugi crests + fine crystal powder pitting
+      const wavePhase = (u * 3.0 + v * 1.0 + macroDrift * 0.85) * Math.PI * 2;
+      const sastrugi = Math.sin(wavePhase) * 0.5 + 0.5;
+      const sharpCrest = Math.pow(sastrugi, 1.45);
+      const medRipple = tileFbm(u, v, 12, 6, 3, 211);
+      const crystalGrain = tileValueNoise(u, v, 64, 64, 317);
+      const microSpark = tileValueNoise(u, v, 128, 128, 431);
+
+      const h = macroDrift * 0.44 + sharpCrest * 0.28 + medRipple * 0.16 + crystalGrain * 0.08 + microSpark * 0.04;
+      out.h = h;
+
+      // Rich tonal snow color (glacial blue-grey troughs -> crisp sunlit snow crests, never flat white)
+      const shade = smoothstep(0.18, 0.86, h);
+      out.r = lerp(0.79, 0.985, shade) + (microSpark - 0.5) * 0.025;
+      out.g = lerp(0.84, 0.99, shade) + (microSpark - 0.5) * 0.02;
+      out.b = lerp(0.93, 1.0, shade);
+
+      // Wind-glazed crust ridges have lower roughness (sheen); softer powder troughs are rougher
+      out.rough = lerp(0.58, 0.26, sharpCrest * 0.65 + macroDrift * 0.35) + (crystalGrain - 0.5) * 0.08;
+    },
+    4.6,
+  );
+
+  // 512x512 Stratified Dark Alpine Granite & Slate Cliff Rock
+  const rock = generateCanvasPBRSet(
+    512,
+    (u, v, out) => {
+      const warp = tileFbm(u, v, 4, 4, 3, 509) * 0.35;
+      // Layered diagonal/horizontal metamorphic strata & angular cleavage
+      const strata = tileFbm(u, (v + warp * 0.45) % 1, 4, 16, 4, 613);
+      const ridgeA = 1 - Math.abs(tileValueNoise(u, v, 8, 12, 719) * 2 - 1);
+      const ridgeB = 1 - Math.abs(tileValueNoise(u, v, 20, 20, 823) * 2 - 1);
+      const crack = smoothstep(0.0, 0.18, Math.abs(tileFbm(u, v, 10, 10, 3, 929) - 0.5));
+      const speckle = tileValueNoise(u, v, 96, 96, 1031);
+
+      const h = (strata * 0.45 + ridgeA * ridgeA * 0.28 + ridgeB * 0.17 + speckle * 0.10) * (0.45 + 0.55 * crack);
+      out.h = h;
+
+      // Dark alpine slate/granite with mica flecks & deep dark fracture crevices
+      const baseTone = lerp(0.08, 0.36, h) * (0.52 + 0.48 * crack);
+      const warmTint = smoothstep(0.45, 0.85, strata) * 0.035;
+      const mica = speckle > 0.92 ? 0.09 : 0.0;
+      out.r = baseTone + warmTint + mica;
+      out.g = baseTone * 1.04 + warmTint * 0.7 + mica;
+      out.b = baseTone * 1.14 + mica;
+
+      out.rough = lerp(0.96, 0.74, ridgeA * crack) - mica * 1.8;
+    },
+    7.2,
+  );
+
+  cachedTerrainTextures = { snow, rock };
+  return cachedTerrainTextures;
+}
+
+// ============================================================================
 // Exported Daily Course & Terrain Query API
 // ============================================================================
 
@@ -169,14 +370,13 @@ export function getCourseCenterX(z) {
 }
 
 /**
- * Exact procedural elevation at world coordinates (x, z), including layered
- * snow rollers, soft corridor-edge snow ridges/berms, and steep granite walls.
+ * Exact procedural elevation at world coordinates (x, z) with flowing alpine
+ * rollers, soft corridor-edge snow berms, and dramatic >30° granite cliffs.
  */
 export function getTerrainHeight(x, z) {
   const nx = x + COURSE_PARAMS.noiseOffsetX;
   const nz = z + COURSE_PARAMS.noiseOffsetZ;
 
-  // Overall downhill descent along -Z with natural pitch undulations
   const downhillDist = -z;
   const baseDescent =
     -downhillDist * 0.295 +
@@ -193,28 +393,26 @@ export function getTerrainHeight(x, z) {
   const shoulderMask = smoothstep(corridorHalfWidth * 0.72, corridorHalfWidth * 2.15, absDx);
   const peakMask = smoothstep(corridorHalfWidth * 1.45, corridorHalfWidth * 4.8, absDx);
 
-  // Layered flowing alpine snow rollers, gullies, and wind-sculpted powder waves
+  // Layered rollers, concave gullies, and subtle wind-drifts across the snowpack
   const macroRollers = fbm2D(nx * 0.011, nz * 0.011, 4) * 7.8;
   const midWaves = fbm2D(nx * 0.032, nz * 0.032, 3) * 2.15;
   const microDrifts = fbm2D(nx * 0.078, nz * 0.062, 3) * 0.42;
 
-  // Soft snow ridges / powder berms flanking both edges of the ski corridor (~20–24m)
+  // Soft snow ridges flanking both edges of the ski corridor
   const bermCenter = 22.0 + Math.sin(z * 0.012 + COURSE_PARAMS.phaseC) * 2.5;
   const bermDist = (absDx - bermCenter) / 4.6;
   const bermWave = 0.65 + 0.35 * fbm2D(nx * 0.035 + 4.1, nz * 0.025, 2);
   const corridorSnowRidge = Math.exp(-bermDist * bermDist) * 1.55 * bermWave;
 
-  // Gentle natural banked valley basin keeping the run skiable and sunlit
   const valleyBowl = Math.pow(Math.min(absDx / corridorHalfWidth, 1.8), 2.1) * 4.6;
 
-  // Dramatic craggy granite ridges (>32 deg faces) flanking the open alpine basin
+  // Dramatic craggy granite ridges (>30° cliff faces) framing the open ski basin
   const ridgeCrests = ridgedFbm2D(nx * 0.009, nz * 0.009, 4);
   const cragDetail = ridgedFbm2D(nx * 0.026, nz * 0.026, 3);
   const ridgeLift =
     shoulderMask * (16.0 + ridgeCrests * 42.0 + cragDetail * 14.0) +
     peakMask * (34.0 + ridgeCrests * 74.0);
 
-  // Sculpted rocky spurs & cliff shelves jutting cleanly near the valley edges (>32 deg)
   const spurZone = smoothstep(corridorHalfWidth * 0.75, corridorHalfWidth * 1.4, absDx);
   const spurNoise = Math.max(0, ridgedFbm2D(nx * 0.018 + 14.2, nz * 0.018 - 6.7, 3) - 0.34);
   const rockSpurs = spurZone * spurNoise * 46.0;
@@ -247,31 +445,31 @@ export function getTerrainSlopeDegrees(x, z) {
 }
 
 // ============================================================================
-// Custom PBR Snow & Granite Cliff Material
-// (Procedural normal & roughness maps, >32° cliff blend, gully blue/violet
-//  ambient shadows, warm crest highlights, and sun-glint micro-sparkles)
+// High-Detail Close-Up PBR Snow & >30° Stratified Granite Cliff Material
 // ============================================================================
 
 function createAlpineSnowMaterial(sunDirection) {
-  const snowMaps = getSnowPBRMaps();
-  const rockMaps = getRockPBRMaps();
+  const { snow, rock } = getHighResTerrainTextures();
 
   const material = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     roughness: 0.44,
     metalness: 0.03,
-    envMapIntensity: 0.88,
+    envMapIntensity: 0.92,
   });
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uSunDir = { value: sunDirection.clone().normalize() };
+    // Sharp cliff transition at > 30 degrees slope (cos(30°) = 0.866025)
     shader.uniforms.uCliffCosThreshold = {
-      value: Math.cos(THREE.MathUtils.degToRad(32.0)),
+      value: Math.cos(THREE.MathUtils.degToRad(30.0)),
     };
-    shader.uniforms.uSnowNormalMap = { value: snowMaps.normalMap };
-    shader.uniforms.uSnowRoughMap = { value: snowMaps.roughnessMap };
-    shader.uniforms.uRockNormalMap = { value: rockMaps.normalMap };
-    shader.uniforms.uRockRoughMap = { value: rockMaps.roughnessMap };
+    shader.uniforms.uSnowAlbedo = { value: snow.albedoMap };
+    shader.uniforms.uSnowNormal = { value: snow.normalMap };
+    shader.uniforms.uSnowRough = { value: snow.roughnessMap };
+    shader.uniforms.uRockAlbedo = { value: rock.albedoMap };
+    shader.uniforms.uRockNormal = { value: rock.normalMap };
+    shader.uniforms.uRockRough = { value: rock.roughnessMap };
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -297,47 +495,20 @@ function createAlpineSnowMaterial(sunDirection) {
         `#include <common>
         uniform vec3 uSunDir;
         uniform float uCliffCosThreshold;
-        uniform sampler2D uSnowNormalMap;
-        uniform sampler2D uSnowRoughMap;
-        uniform sampler2D uRockNormalMap;
-        uniform sampler2D uRockRoughMap;
+        uniform sampler2D uSnowAlbedo;
+        uniform sampler2D uSnowNormal;
+        uniform sampler2D uSnowRough;
+        uniform sampler2D uRockAlbedo;
+        uniform sampler2D uRockNormal;
+        uniform sampler2D uRockRough;
         varying vec3 vWorldPos;
         varying vec3 vWorldNormal;
         varying float vCurvature;
-
-        float hash21(vec2 p) {
-          p = fract(p * vec2(123.34, 456.21));
-          p += dot(p, p + 45.32);
-          return fract(p.x * p.y);
-        }
 
         vec2 hash22(vec2 p) {
           vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
           p3 += dot(p3, p3.yzx + 33.33);
           return fract((p3.xx + p3.yz) * p3.zy);
-        }
-
-        float valueNoise2D(vec2 p) {
-          vec2 i = floor(p);
-          vec2 f = fract(p);
-          vec2 u = f * f * (3.0 - 2.0 * f);
-          float a = hash21(i);
-          float b = hash21(i + vec2(1.0, 0.0));
-          float c = hash21(i + vec2(0.0, 1.0));
-          float d = hash21(i + vec2(1.0, 1.0));
-          return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-        }
-
-        float fbmFrag(vec2 p) {
-          float v = 0.0;
-          float a = 0.5;
-          mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-          for (int i = 0; i < 4; i++) {
-            v += a * valueNoise2D(p);
-            p = rot * p * 2.07;
-            a *= 0.5;
-          }
-          return v;
         }`,
       )
       .replace(
@@ -345,101 +516,114 @@ function createAlpineSnowMaterial(sunDirection) {
         `#include <color_fragment>
         vec3 geoNormal = normalize(vWorldNormal);
 
-        // World-space procedural PBR texture coordinates
-        vec2 snowUV = vWorldPos.xz * 0.068;
-        vec2 rockUV = vec2(vWorldPos.x * 0.055 + vWorldPos.z * 0.045, vWorldPos.y * 0.095);
+        // Two-scale world-space snow UVs prevent visible tiling up close & at distance
+        vec2 snowUVNear = vWorldPos.xz * 0.145;
+        vec2 snowUVFar = vWorldPos.xz * 0.036 + vec2(0.37, 0.61);
 
-        float snowRoughSample = texture2D(uSnowRoughMap, snowUV).r;
-        float rockRoughSample = texture2D(uRockRoughMap, rockUV).r;
-        vec3 snowNormTex = texture2D(uSnowNormalMap, snowUV).xyz * 2.0 - 1.0;
-        vec3 rockNormTex = texture2D(uRockNormalMap, rockUV).xyz * 2.0 - 1.0;
+        vec3 snowColNear = texture2D(uSnowAlbedo, snowUVNear).rgb;
+        vec3 snowColFar = texture2D(uSnowAlbedo, snowUVFar).rgb;
+        vec3 snowAlbedo = mix(snowColFar, snowColNear, 0.64);
 
-        float rockMacro = fbmFrag(vWorldPos.xz * 0.065 + vec2(vWorldPos.y * 0.09, -vWorldPos.y * 0.05));
-        float rockStrata = fbmFrag(vec2(vWorldPos.x * 0.12 + vWorldPos.z * 0.09, vWorldPos.y * 0.48));
-        float rockCracks = valueNoise2D(vWorldPos.xz * 0.72 + vWorldPos.y * 0.92);
+        vec3 snowNormNear = texture2D(uSnowNormal, snowUVNear).xyz * 2.0 - 1.0;
+        vec3 snowNormFar = texture2D(uSnowNormal, snowUVFar).xyz * 2.0 - 1.0;
+        vec3 snowNormTex = normalize(snowNormNear * 0.72 + snowNormFar * 0.48);
+        float snowRoughSample = mix(
+          texture2D(uSnowRough, snowUVFar).r,
+          texture2D(uSnowRough, snowUVNear).r,
+          0.68
+        );
 
-        // Slope > 32 degrees transitions crisply from wind-packed snow to rough dark slate/granite
-        float cliffEdge = uCliffCosThreshold + (rockMacro - 0.5) * 0.055;
-        float rockMask = smoothstep(cliffEdge + 0.042, cliffEdge - 0.052, geoNormal.y);
+        // Triplanar-style world rock UVs so vertical cliffs show crisp horizontal granite strata
+        vec2 rockUVX = vec2(vWorldPos.z * 0.058, vWorldPos.y * 0.072);
+        vec2 rockUVZ = vec2(vWorldPos.x * 0.058, vWorldPos.y * 0.072);
+        float triWeightX = abs(geoNormal.x) / max(abs(geoNormal.x) + abs(geoNormal.z), 0.001);
 
-        // Gully concavity (< 0) vs convex ridge crest (> 0) for subtle alpine snow depth
-        float gullyMask = clamp(-vCurvature * 1.4, 0.0, 1.0);
-        float crestMask = clamp(vCurvature * 1.4, 0.0, 1.0);
+        vec3 rockAlbedo = mix(
+          texture2D(uRockAlbedo, rockUVZ).rgb,
+          texture2D(uRockAlbedo, rockUVX).rgb,
+          triWeightX
+        );
+        vec3 rockNormTex = normalize(mix(
+          texture2D(uRockNormal, rockUVZ).xyz * 2.0 - 1.0,
+          texture2D(uRockNormal, rockUVX).xyz * 2.0 - 1.0,
+          triWeightX
+        ));
+        float rockRoughSample = mix(
+          texture2D(uRockRough, rockUVZ).r,
+          texture2D(uRockRough, rockUVX).r,
+          triWeightX
+        );
 
-        // Crisp wind-packed snow albedo with subtle blue-violet trough depth & warm bright crests
-        vec2 windCoord = vec2(vWorldPos.x * 0.28 + vWorldPos.z * 0.08, vWorldPos.z * 0.14 - vWorldPos.x * 0.05);
-        float sastrugi = fbmFrag(windCoord);
-        vec3 snowGully = vec3(0.75, 0.81, 0.94);
-        vec3 snowMid = vec3(0.88, 0.92, 0.98);
-        vec3 snowCrest = vec3(0.99, 0.98, 0.96);
+        // Sharp slope blend at > 30° exposing stratified dark granite with snow tucked into flat ledges
+        float strataBreak = (rockAlbedo.r - 0.19) * 0.24;
+        float cliffEdge = uCliffCosThreshold + strataBreak;
+        float rockMask = smoothstep(cliffEdge + 0.028, cliffEdge - 0.036, geoNormal.y);
 
-        vec3 snowAlbedo = mix(snowMid, snowGully, gullyMask * 0.55);
-        snowAlbedo = mix(snowAlbedo, snowCrest, clamp(crestMask * 0.55 + (sastrugi - 0.45) * 0.4, 0.0, 1.0));
+        // Snow clinging inside flatter horizontal strata pockets on cliff walls
+        float flatLedgeSnow = smoothstep(0.66, 0.85, geoNormal.y + rockNormTex.y * 0.22) *
+          smoothstep(0.14, 0.30, rockAlbedo.b) * 0.58;
+        rockAlbedo = mix(rockAlbedo, snowAlbedo * 0.94, flatLedgeSnow);
 
-        // Dark rough slate & granite rock on steep cliffs (>32 deg)
-        vec3 slateDeep = vec3(0.09, 0.11, 0.15);
-        vec3 graniteMid = vec3(0.19, 0.22, 0.27);
-        vec3 graniteEdge = vec3(0.32, 0.35, 0.41);
-        vec3 rockAlbedo = mix(slateDeep, graniteMid, smoothstep(0.20, 0.78, rockStrata));
-        rockAlbedo = mix(rockAlbedo, graniteEdge, smoothstep(0.50, 0.90, rockMacro) * 0.65);
-        rockAlbedo *= 0.74 + 0.36 * rockCracks;
+        // Concave gully cooling vs convex snow crest warmth
+        float gullyMask = clamp(-vCurvature * 1.5, 0.0, 1.0);
+        float crestMask = clamp(vCurvature * 1.5, 0.0, 1.0);
 
-        // Subtle windblown snow dusting caught on flatter cliff ledges
-        float ledgeDust = smoothstep(0.68, 0.84, geoNormal.y) * smoothstep(0.52, 0.85, rockStrata) * 0.26;
-        rockAlbedo = mix(rockAlbedo, snowMid, ledgeDust);
+        snowAlbedo = mix(snowAlbedo, snowAlbedo * vec3(0.84, 0.89, 1.05), gullyMask * 0.65);
+        snowAlbedo = mix(snowAlbedo, snowAlbedo * vec3(1.04, 1.01, 0.95), crestMask * 0.55);
 
         diffuseColor.rgb = mix(snowAlbedo, rockAlbedo, rockMask);`,
       )
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
-        // World-space procedural snow sastrugi & fractured rock PBR normal perturbation
-        vec3 snowBumpWorld = vec3(snowNormTex.x, 0.0, snowNormTex.y) * 0.42;
-        vec3 rockBumpWorld = vec3(rockNormTex.x, rockNormTex.y * 0.55, rockNormTex.x * 0.45) * 0.75;
-        vec3 combinedBump = mix(snowBumpWorld, rockBumpWorld, rockMask);
-        normal = normalize(normal + (viewMatrix * vec4(combinedBump, 0.0)).xyz * 0.34);`,
+        // Close-up tactile PBR normal relief on wind-packed snow and jagged granite rock
+        vec3 snowBumpW = vec3(snowNormTex.x, 0.0, snowNormTex.y) * 0.62;
+        vec3 rockBumpW = vec3(rockNormTex.x, rockNormTex.y * 0.65, rockNormTex.x * 0.55) * 0.95;
+        vec3 bumpW = mix(snowBumpW, rockBumpW, rockMask);
+        normal = normalize(normal + (viewMatrix * vec4(bumpW, 0.0)).xyz * 0.42);`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        float snowRough = mix(0.28, 0.54, snowRoughSample);
-        float rockRough = mix(0.84, 0.97, rockRoughSample);
+        float snowRough = clamp(snowRoughSample, 0.22, 0.62);
+        float rockRough = clamp(rockRoughSample, 0.72, 0.97);
         roughnessFactor = mix(snowRough, rockRough, rockMask);`,
       )
       .replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
-        // Cool blue/violet ambient shadows in gullies; warm golden highlights on snow crests
-        vec3 gullyTint = mix(vec3(0.70, 0.82, 1.12), vec3(0.64, 0.71, 1.14), gullyMask);
-        vec3 snowShadowTint = mix(gullyTint, vec3(0.84, 0.89, 1.02), rockMask);
-        vec3 crestWarm = mix(vec3(1.08, 1.01, 0.90), vec3(1.14, 1.04, 0.87), crestMask);
-        vec3 snowSunTint = mix(crestWarm, vec3(1.03, 0.98, 0.92), rockMask);
+        // Cool blue/violet ambient shadows in gullies; warm golden highlights on crests
+        vec3 gullyTint = mix(vec3(0.66, 0.79, 1.15), vec3(0.60, 0.68, 1.18), gullyMask);
+        vec3 snowShadowTint = mix(gullyTint, vec3(0.80, 0.86, 1.04), rockMask);
+        vec3 crestWarm = mix(vec3(1.08, 1.00, 0.89), vec3(1.16, 1.04, 0.85), crestMask);
+        vec3 snowSunTint = mix(crestWarm, vec3(1.04, 0.98, 0.91), rockMask);
 
         reflectedLight.indirectDiffuse *= snowShadowTint;
         reflectedLight.directDiffuse *= snowSunTint;
 
-        // Crisp view-dependent sun-glint specular micro-sparkles on sunlit snow crystals
+        // High-frequency close-up ice-crystal micro-sparkles reacting to sun & view angle
         vec3 worldViewDir = normalize(cameraPosition - vWorldPos);
         float camDist = length(cameraPosition - vWorldPos);
-        float sparkleFade = 1.0 - smoothstep(12.0, 145.0, camDist);
-        float sunFacing = smoothstep(0.05, 0.34, dot(geoNormal, uSunDir));
+        float sparkleFade = 1.0 - smoothstep(6.0, 95.0, camDist);
+        float sunFacing = smoothstep(0.04, 0.32, dot(geoNormal, uSunDir));
         float snowPresence = 1.0 - rockMask;
 
         if (sparkleFade > 0.001 && snowPresence > 0.05 && sunFacing > 0.01) {
           vec3 halfVec = normalize(uSunDir + worldViewDir);
 
-          vec2 cellA = floor(vWorldPos.xz * 6.8);
-          vec2 rndA = hash22(cellA);
-          vec3 flakeNormA = normalize(geoNormal + vec3((rndA.x - 0.5) * 1.15, 0.22, (rndA.y - 0.5) * 1.15));
-          float glintA = pow(max(dot(flakeNormA, halfVec), 0.0), 130.0);
+          // Ultra-fine close-up diamond crystals + mid-distance shimmer facets
+          vec2 cellFine = floor(vWorldPos.xz * 26.0);
+          vec2 rndF = hash22(cellFine);
+          vec3 flakeF = normalize(geoNormal + vec3((rndF.x - 0.5) * 1.35, 0.16, (rndF.y - 0.5) * 1.35));
+          float glintFine = pow(max(dot(flakeF, halfVec), 0.0), 185.0) * (1.0 - smoothstep(4.0, 32.0, camDist));
 
-          vec2 cellB = floor(vWorldPos.xz * 15.0 + vec2(37.2, 91.7));
-          vec2 rndB = hash22(cellB);
-          vec3 flakeNormB = normalize(geoNormal + vec3((rndB.x - 0.5) * 1.25, 0.18, (rndB.y - 0.5) * 1.25));
-          float glintB = pow(max(dot(flakeNormB, halfVec), 0.0), 175.0);
+          vec2 cellMed = floor(vWorldPos.xz * 10.5 + vec2(41.7, 83.2));
+          vec2 rndM = hash22(cellMed);
+          vec3 flakeM = normalize(geoNormal + vec3((rndM.x - 0.5) * 1.18, 0.22, (rndM.y - 0.5) * 1.18));
+          float glintMed = pow(max(dot(flakeM, halfVec), 0.0), 140.0);
 
-          float sparkle = (glintA * 2.25 + glintB * 1.75) * sparkleFade * sunFacing * snowPresence;
-          reflectedLight.directSpecular += vec3(1.12, 1.02, 0.88) * sparkle * 2.8;
+          float sparkle = (glintFine * 2.8 + glintMed * 1.9) * sparkleFade * sunFacing * snowPresence;
+          reflectedLight.directSpecular += vec3(1.18, 1.08, 0.92) * sparkle * 3.1;
         }`,
       );
   };
@@ -448,12 +632,12 @@ function createAlpineSnowMaterial(sunDirection) {
 }
 
 // ============================================================================
-// Terrain Mesh Generation (with Curvature Attribute for Gully & Crest Shading)
+// Terrain Mesh Generation (with Curvature Attribute for Gully & Crest Depth)
 // ============================================================================
 
 export function createTerrain(sunDirection) {
-  const segX = 168;
-  const segZ = 720;
+  const segX = 176;
+  const segZ = 760;
   const cols = segX + 1;
   const rows = segZ + 1;
   const vertexCount = cols * rows;
@@ -487,7 +671,6 @@ export function createTerrain(sunDirection) {
 
       getTerrainNormal(x, z, normalTmp);
 
-      // Local concavity/crest curvature via 4-point neighborhood Laplacian
       const sampleSpan = 3.2;
       const avgNeighbors =
         (getTerrainHeight(x - sampleSpan, z) +
@@ -495,7 +678,7 @@ export function createTerrain(sunDirection) {
           getTerrainHeight(x, z - sampleSpan) +
           getTerrainHeight(x, z + sampleSpan)) *
         0.25;
-      curvature[vIdx] = THREE.MathUtils.clamp((y - avgNeighbors) * 0.42, -1, 1);
+      curvature[vIdx] = THREE.MathUtils.clamp((y - avgNeighbors) * 0.45, -1, 1);
 
       positions[pIdx] = x;
       positions[pIdx + 1] = y;
@@ -559,170 +742,6 @@ export function createTerrain(sunDirection) {
     dispose() {
       geometry.dispose();
       material.dispose();
-    },
-  };
-}
-
-// ============================================================================
-// Smooth Slope-Tracking Inspection Glide Camera (Preserved Export)
-// ============================================================================
-
-const SPEED_PRESETS = [
-  { label: 'Slow', speed: 12 },
-  { label: 'Cruise', speed: 24 },
-  { label: 'Fast', speed: 42 },
-];
-
-const VIEW_PRESETS = [
-  { label: 'Slope', heightOffset: 8.8, lookAhead: 68, lookHeightOffset: -2.0 },
-  { label: 'Ridge', heightOffset: 28.0, lookAhead: 105, lookHeightOffset: -1.0 },
-];
-
-export function createSlopeCameraController(camera, domElement) {
-  let zPos = COURSE_PARAMS.glideStartZ;
-  let paused = false;
-  let speedIdx = 0;
-  let viewIdx = 0;
-
-  let dragging = false;
-  let lastPointerX = 0;
-  let peekOffset = 0;
-  let targetPeekOffset = 0;
-
-  const currentPos = new THREE.Vector3();
-  const desiredPos = new THREE.Vector3();
-  const currentLook = new THREE.Vector3();
-  const desiredLook = new THREE.Vector3();
-  const focusPoint = new THREE.Vector3();
-
-  function snapToPosition(z) {
-    const view = VIEW_PRESETS[viewIdx];
-    const x = getCourseCenterX(z);
-    const y = getTerrainHeight(x, z) + view.heightOffset;
-    currentPos.set(x, y, z);
-
-    const lookZ = z - view.lookAhead;
-    const lookX = getCourseCenterX(lookZ);
-    const lookY = getTerrainHeight(lookX, lookZ) + view.lookHeightOffset;
-    currentLook.set(lookX, lookY, lookZ);
-
-    camera.position.copy(currentPos);
-    camera.lookAt(currentLook);
-  }
-
-  function handlePointerDown(event) {
-    dragging = true;
-    lastPointerX = event.clientX;
-    domElement.setPointerCapture?.(event.pointerId);
-  }
-
-  function handlePointerMove(event) {
-    if (!dragging) return;
-    const dx = event.clientX - lastPointerX;
-    lastPointerX = event.clientX;
-    targetPeekOffset = THREE.MathUtils.clamp(targetPeekOffset - dx * 0.08, -26, 26);
-  }
-
-  function handlePointerUp() {
-    dragging = false;
-  }
-
-  domElement.addEventListener('pointerdown', handlePointerDown);
-  domElement.addEventListener('pointermove', handlePointerMove);
-  domElement.addEventListener('pointerup', handlePointerUp);
-  domElement.addEventListener('pointercancel', handlePointerUp);
-
-  snapToPosition(zPos);
-
-  function update(delta) {
-    const clampedDelta = Math.min(delta, 0.05);
-    const speed = SPEED_PRESETS[speedIdx].speed;
-    const view = VIEW_PRESETS[viewIdx];
-
-    if (!paused) {
-      zPos -= speed * clampedDelta;
-      if (zPos <= COURSE_PARAMS.glideEndZ) {
-        zPos = COURSE_PARAMS.glideStartZ;
-        snapToPosition(zPos);
-      }
-    }
-
-    if (!dragging) {
-      targetPeekOffset = THREE.MathUtils.lerp(targetPeekOffset, 0, Math.min(1, clampedDelta * 1.4));
-    }
-    peekOffset = THREE.MathUtils.lerp(peekOffset, targetPeekOffset, Math.min(1, clampedDelta * 6.0));
-
-    const weave = Math.sin(zPos * 0.022) * 3.8;
-    const targetX = getCourseCenterX(zPos) + weave;
-    const groundY = getTerrainHeight(targetX, zPos);
-    desiredPos.set(targetX, groundY + view.heightOffset, zPos);
-
-    const lookZ = zPos - view.lookAhead;
-    const lookX = getCourseCenterX(lookZ) + peekOffset;
-    const lookGroundY = getTerrainHeight(lookX, lookZ);
-    desiredLook.set(lookX, lookGroundY + view.lookHeightOffset, lookZ);
-
-    const smooth = 1 - Math.exp(-clampedDelta * 4.5);
-    currentPos.lerp(desiredPos, smooth);
-    currentLook.lerp(desiredLook, smooth);
-
-    const minCamY = getTerrainHeight(currentPos.x, currentPos.z) + 2.4;
-    if (currentPos.y < minCamY) {
-      currentPos.y = minCamY;
-    }
-
-    camera.position.copy(currentPos);
-    camera.lookAt(currentLook);
-
-    const focusZ = zPos - 55;
-    const focusX = getCourseCenterX(focusZ);
-    focusPoint.set(focusX, getTerrainHeight(focusX, focusZ), focusZ);
-
-    const distanceRun = Math.max(0, COURSE_PARAMS.glideStartZ - zPos);
-    const totalRun = COURSE_PARAMS.glideStartZ - COURSE_PARAMS.glideEndZ;
-    const progressPct = Math.min(100, Math.round((distanceRun / totalRun) * 100));
-
-    return {
-      focusPoint,
-      altitudeMeters: Math.round(COURSE_PARAMS.summitAltitude + groundY),
-      distanceMeters: Math.round(distanceRun),
-      slopeDegrees: getTerrainSlopeDegrees(targetX, zPos),
-      progressPct,
-    };
-  }
-
-  return {
-    update,
-    togglePause() {
-      paused = !paused;
-      return paused;
-    },
-    cycleSpeed() {
-      speedIdx = (speedIdx + 1) % SPEED_PRESETS.length;
-      return SPEED_PRESETS[speedIdx].label;
-    },
-    cycleView() {
-      viewIdx = (viewIdx + 1) % VIEW_PRESETS.length;
-      return VIEW_PRESETS[viewIdx].label;
-    },
-    reset() {
-      zPos = COURSE_PARAMS.glideStartZ;
-      targetPeekOffset = 0;
-      peekOffset = 0;
-      snapToPosition(zPos);
-    },
-    getState() {
-      return {
-        paused,
-        speedLabel: SPEED_PRESETS[speedIdx].label,
-        viewLabel: VIEW_PRESETS[viewIdx].label,
-      };
-    },
-    dispose() {
-      domElement.removeEventListener('pointerdown', handlePointerDown);
-      domElement.removeEventListener('pointermove', handlePointerMove);
-      domElement.removeEventListener('pointerup', handlePointerUp);
-      domElement.removeEventListener('pointercancel', handlePointerUp);
     },
   };
 }

@@ -55,6 +55,7 @@ function init() {
     forest,
     skier,
     updateSunTarget,
+    updateChaseCamera,
     updateAtmosphere,
     renderFrame,
     resize,
@@ -138,6 +139,7 @@ function init() {
     const telemetry = skier.update(delta);
     const dailyState = dailyGame.update(delta, elapsedSec, telemetry);
 
+    updateChaseCamera(delta, telemetry);
     updateSunTarget(telemetry.focusPoint);
     updateAtmosphere(elapsedSec);
     forest.update(elapsedSec);
