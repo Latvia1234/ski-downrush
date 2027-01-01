@@ -16,7 +16,9 @@
       content="Ski Downrush — 3D Downhill Daily Skiing Time-Trial inspired by Downrush.net."
     />
     <title>Ski Downrush — Daily Alpine Time-Trial</title>
-    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="./assets/app-icon-192.png" />
+    <link rel="icon" type="image/png" sizes="512x512" href="./assets/app-icon.png" />
+    <link rel="apple-touch-icon" sizes="512x512" href="./assets/app-icon.png" />
     <link rel="stylesheet" href="./style.css" />
     <script type="importmap">
       {
@@ -35,20 +37,27 @@
         aria-label="3D alpine mountain ski course"
       ></canvas>
 
-      <!-- Intro Screen Overlay (shown on launch over live 3D summit view) -->
+      <!-- Menu Screen Overlay (features Nano Banana 3 alpine skiing backdrop & app icon) -->
       <section
         id="intro-screen"
         class="intro-overlay"
-        aria-label="Ski Downrush main menu"
+        aria-label="Ski Downrush Menu"
       >
         <div class="hud-card intro-card">
+          <img
+            src="./assets/app-icon-192.png"
+            alt="Ski Downrush emblem"
+            class="menu-app-icon"
+            width="72"
+            height="72"
+          />
           <div class="intro-kicker-row">
-            <span class="intro-kicker">DAILY ALPINE TIME-TRIAL</span>
+            <span class="intro-kicker">MENU &bull; DAILY ALPINE TIME-TRIAL</span>
             <span id="intro-daily-seed" class="seed-pill">----/--/--</span>
           </div>
           <h1 class="intro-title">SKI DOWNRUSH</h1>
           <p class="intro-tagline">
-            3,000m seeded mountain descent. Carve the fall line, hold your tuck, and beat today&rsquo;s ghost.
+            3,000m seeded mountain descent. Hit snow kickers, dodge granite boulders &amp; pines, and race today&rsquo;s ghost.
           </p>
 
           <div class="intro-actions">
@@ -293,6 +302,30 @@
               Race Again (R)
             </button>
           </footer>
+        </div>
+      </section>
+
+      <!-- Semi-Red Obstacle Impact Screen (Rocks & Side Pine Trees) -->
+      <section
+        id="crash-overlay"
+        class="crash-overlay"
+        hidden
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="crash-heading"
+      >
+        <div class="hud-card crash-card">
+          <span id="crash-badge" class="crash-badge">OBSTACLE IMPACT</span>
+          <h2 id="crash-heading" class="crash-title">You have hit an obstacle.</h2>
+          <p class="crash-subtitle">Please restart.</p>
+          <div class="crash-actions">
+            <button id="btn-crash-restart" type="button" class="crash-btn crash-btn--primary">
+              Restart
+            </button>
+            <button id="btn-crash-home" type="button" class="crash-btn">
+              Go Back Home
+            </button>
+          </div>
         </div>
       </section>
 

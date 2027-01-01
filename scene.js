@@ -6,6 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { getTerrainHeight } from './terrain.js';
 import { createForest } from './trees.js';
+import { createObstacles } from './obstacles.js';
 import { createControls } from './controls.js';
 import { createSkier } from './skier.js';
 
@@ -544,17 +545,24 @@ export function createScene(canvas) {
   const forest = createForest(sunDirection);
   scene.add(forest.group);
 
+  const obstacles = createObstacles(sunDirection);
+  scene.add(obstacles.group);
+
   const chaseCamera = createCloseUpChaseCamera(camera);
 
   let skier;
   const controls = createControls(canvas, {
     onRestart: () => {
-      skier?.reset();
-      if (skier) chaseCamera.snap(skier.getTelemetry());
+      if (!skier) return;
+      // Only handle keyboard R when already inside a run (main.js handles menu/crash state cleanly)
+      if (!skier.isPaused() || skier.isCrashed()) {
+        skier.reset();
+        chaseCamera.snap(skier.getTelemetry());
+      }
     },
   });
 
-  skier = createSkier(camera, controls, sunDirection);
+  skier = createSkier(camera, controls, sunDirection, { obstacles, forest });
   scene.add(skier.group);
 
   const rawReset = skier.reset;
@@ -626,6 +634,7 @@ export function createScene(canvas) {
   function dispose() {
     controls.dispose();
     skier.dispose();
+    obstacles.dispose();
     forest.dispose();
     snowFlurries.dispose();
     composer.dispose();
@@ -648,6 +657,7 @@ export function createScene(canvas) {
     sunDirection,
     sky,
     forest,
+    obstacles,
     controls,
     skier,
     updateSunTarget,

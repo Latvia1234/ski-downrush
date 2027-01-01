@@ -106,6 +106,11 @@ function init() {
   const btnHudSettings = document.getElementById('btn-hud-settings');
   const finishModalEl = document.getElementById('finish-modal');
 
+  const crashOverlay = document.getElementById('crash-overlay');
+  const crashBadgeEl = document.getElementById('crash-badge');
+  const btnCrashRestart = document.getElementById('btn-crash-restart');
+  const btnCrashHome = document.getElementById('btn-crash-home');
+
   const { date } = getDailySeed();
   if (seedEl) seedEl.textContent = date;
   if (introSeedEl) introSeedEl.textContent = date;
@@ -212,10 +217,38 @@ function init() {
   snapChaseCamera();
   syncCameraUI(getCameraConfig());
 
+  function hideCrashOverlay() {
+    if (crashOverlay) crashOverlay.hidden = true;
+  }
+
+  function showCrashOverlay(hit) {
+    if (crashBadgeEl) {
+      crashBadgeEl.textContent = hit?.type === 'tree' ? 'PINE TREE IMPACT' : 'ROCK OBSTACLE IMPACT';
+    }
+    if (crashOverlay) crashOverlay.hidden = false;
+    syncPauseButton(true);
+  }
+
+  function returnToMenu() {
+    hideCrashOverlay();
+    dailyGame.closeLeaderboard();
+    settingsOpen = false;
+    leaderboardOpenedFromIntro = false;
+    hasStartedGame = false;
+    if (settingsPanel) settingsPanel.hidden = true;
+    if (hudTop) hudTop.hidden = true;
+    if (hudBottom) hudBottom.hidden = true;
+    skier.reset();
+    skier.setPaused(true);
+    syncPauseButton(true);
+    if (introScreen) introScreen.hidden = false;
+  }
+
   function showGameplayChrome() {
     hasStartedGame = true;
     leaderboardOpenedFromIntro = false;
     settingsOpen = false;
+    hideCrashOverlay();
     if (introScreen) introScreen.hidden = true;
     if (settingsPanel) settingsPanel.hidden = true;
     if (hudTop) hudTop.hidden = false;
@@ -290,7 +323,7 @@ function init() {
           syncPauseButton(true);
           return;
         }
-        if (!finishHandled) {
+        if (!finishHandled && !skier.isCrashed()) {
           skier.setPaused(false);
           syncPauseButton(false);
         }
@@ -298,10 +331,22 @@ function init() {
     },
   });
 
+  // Show semi-red obstacle impact overlay whenever skier hits a rock or side pine tree
+  skier.setOnCrash(showCrashOverlay);
+
+  btnCrashRestart?.addEventListener('click', () => {
+    hideCrashOverlay();
+    dailyGame.resetRun();
+  });
+
+  btnCrashHome?.addEventListener('click', () => {
+    returnToMenu();
+  });
+
   // Sync ghost toggle UI on startup
   syncGhostControls(dailyGame.isGhostEnabled());
 
-  // Wire Intro screen buttons
+  // Wire Menu screen buttons
   btnIntroPlay?.addEventListener('click', () => {
     showGameplayChrome();
     dailyGame.resetRun();
@@ -373,11 +418,13 @@ function init() {
   });
 
   btnPause?.addEventListener('click', () => {
+    if (skier.isCrashed()) return;
     skier.togglePause();
     syncPauseButton();
   });
 
   btnReset?.addEventListener('click', () => {
+    hideCrashOverlay();
     dailyGame.resetRun();
   });
 
@@ -397,7 +444,7 @@ function init() {
         document.getElementById('btn-close-modal')?.click();
         return;
       }
-      if (hasStartedGame) {
+      if (hasStartedGame && !skier.isCrashed()) {
         skier.togglePause();
         syncPauseButton();
       }
@@ -409,11 +456,12 @@ function init() {
     }
 
     if (event.code === 'KeyP') {
-      if (!finishModalEl || finishModalEl.hidden) {
+      if ((!finishModalEl || finishModalEl.hidden) && !skier.isCrashed()) {
         skier.togglePause();
         syncPauseButton();
       }
     } else if (event.code === 'KeyR') {
+      hideCrashOverlay();
       dailyGame.resetRun();
     }
   });
@@ -455,10 +503,14 @@ function init() {
       }
 
       if (modeEl) {
-        if (skier.isPaused()) {
+        if (telemetry.crashed) {
+          modeEl.textContent = 'Daily Time-Trial • Impact!';
+        } else if (skier.isPaused()) {
           modeEl.textContent = 'Daily Time-Trial • Paused';
         } else if (telemetry.finished) {
           modeEl.textContent = `Finished! ${formatTimeMs(telemetry.runTime)}`;
+        } else if (telemetry.bigAir) {
+          modeEl.textContent = 'Daily Time-Trial • Big Air!';
         } else if (telemetry.airborne) {
           modeEl.textContent = 'Daily Time-Trial • Airborne!';
         } else if (telemetry.tucking) {

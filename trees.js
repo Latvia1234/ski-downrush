@@ -1006,6 +1006,51 @@ export function createForest(sunDirection = new THREE.Vector3(-0.7, 0.4, -0.5).n
   group.name = 'AlpinePineForest';
   group.add(trunkMesh, foliageMesh, snowCapMesh);
 
+  // Spatial hash grid for O(1) physical tree collision checks
+  const colCellSize = 6.0;
+  const colGrid = new Map();
+  for (let i = 0; i < count; i += 1) {
+    const p = placements[i];
+    const cx = Math.floor(p.x / colCellSize);
+    const cz = Math.floor(p.z / colCellSize);
+    const key = `${cx},${cz}`;
+    let bucket = colGrid.get(key);
+    if (!bucket) {
+      bucket = [];
+      colGrid.set(key, bucket);
+    }
+    bucket.push({
+      x: p.x,
+      y: p.y,
+      z: p.z,
+      radius: 0.62 * p.scale,
+      topY: p.y + 8.0 * p.scale * p.stretchY,
+    });
+  }
+
+  function checkCollision(x, y, z, skierRadius = 0.42) {
+    const cx = Math.floor(x / colCellSize);
+    const cz = Math.floor(z / colCellSize);
+
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dz = -1; dz <= 1; dz += 1) {
+        const bucket = colGrid.get(`${cx + dx},${cz + dz}`);
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i += 1) {
+          const t = bucket[i];
+          if (y > t.topY || y < t.y - 1.5) continue;
+          const ddx = x - t.x;
+          const ddz = z - t.z;
+          const minDist = skierRadius + t.radius;
+          if (ddx * ddx + ddz * ddz < minDist * minDist) {
+            return { hit: true, type: 'tree', x: t.x, z: t.z };
+          }
+        }
+      }
+    }
+    return null;
+  }
+
   function update(elapsedSeconds) {
     timeUniform.value = elapsedSeconds;
   }
@@ -1027,6 +1072,7 @@ export function createForest(sunDirection = new THREE.Vector3(-0.7, 0.4, -0.5).n
     trunkMesh,
     foliageMesh,
     snowCapMesh,
+    checkCollision,
     update,
     dispose,
   };

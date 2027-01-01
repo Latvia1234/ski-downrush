@@ -284,45 +284,68 @@ function generateCanvasPBRSet(size, sampleFn, normalStrength) {
   };
 }
 
+function tileRidgedFbm(u, v, px, py, octaves, seed) {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let freq = 1;
+  for (let i = 0; i < octaves; i += 1) {
+    const n = 1.0 - Math.abs(tileValueNoise(u, v, px * freq, py * freq, seed + i * 71) * 2.0 - 1.0);
+    sum += amp * n * n;
+    norm += amp;
+    freq *= 2;
+    amp *= 0.48;
+  }
+  return sum / norm;
+}
+
 let cachedTerrainTextures = null;
 
 function getHighResTerrainTextures() {
   if (cachedTerrainTextures) return cachedTerrainTextures;
 
-  // 512x512 Wind-Packed Alpine Snow (visible wind-carved drift layers, sastrugi ledges & crystal grain)
+  // 512x512 Photorealistic Alpine Powder & Wind-Carved Sastrugi Snow PBR Set
+  // Combines domain-warped wind drifts, churned piste powder clumps, and crisp ice-crystal grain
   const snow = generateCanvasPBRSet(
     512,
     (u, v, out) => {
-      const macroDrift = tileFbm(u, v, 4, 8, 4, 107);
-      // Distinct overlapping wind-packed snowpack strata & sastrugi ridges
-      const wavePhase = (u * 3.0 + v * 2.0 + macroDrift * 0.95) * Math.PI * 2;
-      const sastrugi = Math.sin(wavePhase) * 0.5 + 0.5;
-      const sharpCrest = Math.pow(sastrugi, 1.75);
-      const terraceLayer = Math.sin((v * 5.0 + macroDrift * 1.15) * Math.PI * 2) * 0.5 + 0.5;
-      const terraceStep = smoothstep(0.28, 0.78, terraceLayer);
-      const medRipple = tileFbm(u, v, 12, 6, 3, 211);
-      const crystalGrain = tileValueNoise(u, v, 64, 64, 317);
-      const microSpark = tileValueNoise(u, v, 128, 128, 431);
+      // Domain warp breaks up grid alignment completely for organic natural drifts
+      const warpX = (tileFbm(u, v, 4, 4, 3, 101) - 0.5) * 0.24;
+      const warpY = (tileFbm(u, v, 4, 4, 3, 157) - 0.5) * 0.24;
+      const wu = (u + warpX + 1.0) % 1.0;
+      const wv = (v + warpY + 1.0) % 1.0;
+
+      // Elongated wind-carved sastrugi pillows & sharp undercut drift crests
+      const macroDrift = tileFbm(wu, wv, 4, 8, 4, 107);
+      const windRidge = tileRidgedFbm(wu, wv, 6, 12, 3, 211);
+      // Softly churned alpine ski-slope powder chunks & granular clumping
+      const powderClumps = tileRidgedFbm(u, v, 20, 20, 3, 317);
+      const fineClumps = tileValueNoise(u, v, 48, 48, 431);
+      // Subtle downhill groomed/skied snow micro-streaks
+      const skiGrain = tileValueNoise(wu, wv, 36, 8, 521);
+      const microCrystal = tileValueNoise(u, v, 128, 128, 619);
 
       const h =
         macroDrift * 0.34 +
-        sharpCrest * 0.28 +
-        terraceStep * 0.18 +
-        medRipple * 0.11 +
-        crystalGrain * 0.06 +
-        microSpark * 0.03;
+        windRidge * 0.26 +
+        powderClumps * 0.20 +
+        fineClumps * 0.10 +
+        skiGrain * 0.06 +
+        microCrystal * 0.04;
       out.h = h;
 
-      // Rich layered tonal snow (cool glacial blue-shadow troughs -> crisp sunlit snow lips)
-      const shade = smoothstep(0.14, 0.88, h);
-      out.r = lerp(0.75, 0.99, shade) + (microSpark - 0.5) * 0.025;
-      out.g = lerp(0.81, 0.992, shade) + (microSpark - 0.5) * 0.02;
-      out.b = lerp(0.92, 1.0, shade);
+      // Authentic alpine snow tonal range: subtle cool blue-grey micro-occlusion in pockets -> clean snow crests
+      const pocketAO = smoothstep(0.16, 0.84, h);
+      const clumpPop = (powderClumps - 0.5) * 0.045 + (microCrystal - 0.5) * 0.028;
+      out.r = lerp(0.77, 0.985, pocketAO) + clumpPop;
+      out.g = lerp(0.83, 0.990, pocketAO) + clumpPop * 0.92;
+      out.b = lerp(0.92, 0.998, pocketAO) + clumpPop * 0.72;
 
-      // Wind-glazed crust ledges have lower roughness (sun sheen); softer powder troughs are matte
-      out.rough = lerp(0.62, 0.22, sharpCrest * 0.55 + terraceStep * 0.45) + (crystalGrain - 0.5) * 0.08;
+      // Wind-glazed crust ridges have silky sheen (0.28), churned loose powder pockets are matte (0.78)
+      const glazedCrust = smoothstep(0.45, 0.88, windRidge * 0.65 + macroDrift * 0.35);
+      out.rough = lerp(0.78, 0.28, glazedCrust) + (fineClumps - 0.5) * 0.12;
     },
-    5.8,
+    9.4,
   );
 
   // 512x512 Stratified Dark Alpine Granite & Slate Cliff Rock
@@ -355,6 +378,10 @@ function getHighResTerrainTextures() {
 
   cachedTerrainTextures = { snow, rock };
   return cachedTerrainTextures;
+}
+
+export function getTerrainTextures() {
+  return getHighResTerrainTextures();
 }
 
 // ============================================================================
@@ -524,21 +551,48 @@ function createAlpineSnowMaterial(sunDirection) {
         `#include <color_fragment>
         vec3 geoNormal = normalize(vWorldNormal);
 
-        // Two-scale world-space snow UVs prevent visible tiling up close & at distance
-        vec2 snowUVNear = vWorldPos.xz * 0.145;
-        vec2 snowUVFar = vWorldPos.xz * 0.036 + vec2(0.37, 0.61);
+        // Three rotated world-space snow scales completely eliminate tiling & add crisp close-up powder relief
+        float camDistCol = length(cameraPosition - vWorldPos);
+        float nearDetailFade = 1.0 - smoothstep(14.0, 68.0, camDistCol);
 
-        vec3 snowColNear = texture2D(uSnowAlbedo, snowUVNear).rgb;
-        vec3 snowColFar = texture2D(uSnowAlbedo, snowUVFar).rgb;
-        vec3 snowAlbedo = mix(snowColFar, snowColNear, 0.64);
+        vec2 snowUVMicro = vWorldPos.xz * 0.40;
+        vec2 rotMid = vec2(
+          vWorldPos.x * 0.866 - vWorldPos.z * 0.500,
+          vWorldPos.x * 0.500 + vWorldPos.z * 0.866
+        );
+        vec2 snowUVMid = rotMid * 0.115 + vec2(0.19, 0.43);
+        vec2 rotMacro = vec2(
+          vWorldPos.x * 0.600 + vWorldPos.z * 0.800,
+          -vWorldPos.x * 0.800 + vWorldPos.z * 0.600
+        );
+        vec2 snowUVMacro = rotMacro * 0.028 + vec2(0.37, 0.61);
 
-        vec3 snowNormNear = texture2D(uSnowNormal, snowUVNear).xyz * 2.0 - 1.0;
-        vec3 snowNormFar = texture2D(uSnowNormal, snowUVFar).xyz * 2.0 - 1.0;
-        vec3 snowNormTex = normalize(snowNormNear * 0.72 + snowNormFar * 0.48);
+        vec3 snowColMicro = texture2D(uSnowAlbedo, snowUVMicro).rgb;
+        vec3 snowColMid = texture2D(uSnowAlbedo, snowUVMid).rgb;
+        vec3 snowColMacro = texture2D(uSnowAlbedo, snowUVMacro).rgb;
+        vec3 snowAlbedo = mix(mix(snowColMacro, snowColMid, 0.58), snowColMicro, 0.42 * nearDetailFade + 0.14);
+
+        vec3 snowNormMicro = texture2D(uSnowNormal, snowUVMicro).xyz * 2.0 - 1.0;
+        vec3 snowNormMid = texture2D(uSnowNormal, snowUVMid).xyz * 2.0 - 1.0;
+        vec3 snowNormMacro = texture2D(uSnowNormal, snowUVMacro).xyz * 2.0 - 1.0;
+        // Rotate mid & macro tangent normals back into world XZ frame
+        vec2 nMidW = vec2(
+          snowNormMid.x * 0.866 + snowNormMid.y * 0.500,
+          -snowNormMid.x * 0.500 + snowNormMid.y * 0.866
+        );
+        vec2 nMacroW = vec2(
+          snowNormMacro.x * 0.600 - snowNormMacro.y * 0.800,
+          snowNormMacro.x * 0.800 + snowNormMacro.y * 0.600
+        );
+        vec2 snowSlopeXZ =
+          snowNormMicro.xy * (0.58 * nearDetailFade + 0.16) +
+          nMidW * 0.68 +
+          nMacroW * 0.44;
+
         float snowRoughSample = mix(
-          texture2D(uSnowRough, snowUVFar).r,
-          texture2D(uSnowRough, snowUVNear).r,
-          0.68
+          mix(texture2D(uSnowRough, snowUVMacro).r, texture2D(uSnowRough, snowUVMid).r, 0.60),
+          texture2D(uSnowRough, snowUVMicro).r,
+          0.45 * nearDetailFade + 0.12
         );
 
         // Triplanar-style world rock UVs so vertical cliffs show crisp horizontal granite strata
@@ -572,90 +626,87 @@ function createAlpineSnowMaterial(sunDirection) {
           smoothstep(0.14, 0.30, rockAlbedo.b) * 0.58;
         rockAlbedo = mix(rockAlbedo, snowAlbedo * 0.94, flatLedgeSnow);
 
-        // Concave gully cooling vs convex snow crest warmth
+        // Organic wind-packed snowpack drift height (zero synthetic sine stripes)
+        float snowDriftHeight = clamp(
+          (snowColMacro.r - 0.78) * 3.1 + (snowColMid.r - 0.82) * 2.2,
+          0.0,
+          1.0
+        );
+
+        // Concave gully cooling vs convex sunlit snow crest warmth
         float gullyMask = clamp(-vCurvature * 1.5, 0.0, 1.0);
         float crestMask = clamp(vCurvature * 1.5, 0.0, 1.0);
 
-        // Visible wind-sculpted snowpack drift strata & contour layers across the mountain
-        float driftWarp = snowNormFar.x * 1.35 + snowNormNear.y * 0.55;
-        float layerPhaseA = vWorldPos.y * 0.95 + vWorldPos.x * 0.075 + vWorldPos.z * 0.055 + driftWarp;
-        float layerWaveA = sin(layerPhaseA * 3.14159);
-        float layerShelf = smoothstep(-0.35, 0.72, layerWaveA);
-        float layerPhaseB = vWorldPos.y * 2.45 - vWorldPos.x * 0.14 + vWorldPos.z * 0.11 + snowNormNear.x * 1.6;
-        float layerRipple = sin(layerPhaseB * 3.14159) * 0.5 + 0.5;
-        float snowLayerFactor = clamp(layerShelf * 0.68 + layerRipple * 0.32, 0.0, 1.0);
-        float snowLayerSlope = cos(layerPhaseA * 3.14159) * 0.55 + cos(layerPhaseB * 3.14159) * 0.25;
-
-        // Subtle shadow-shelf vs sunlit-lip albedo contrast across snow layers
-        vec3 layerCool = snowAlbedo * vec3(0.84, 0.90, 1.03);
-        vec3 layerBright = snowAlbedo * vec3(1.03, 1.01, 0.97);
-        snowAlbedo = mix(layerCool, layerBright, snowLayerFactor);
-
-        snowAlbedo = mix(snowAlbedo, snowAlbedo * vec3(0.81, 0.87, 1.06), gullyMask * 0.68);
-        snowAlbedo = mix(snowAlbedo, snowAlbedo * vec3(1.05, 1.01, 0.94), crestMask * 0.58);
+        // Subtle glacial-blue ambient occlusion inside snow drift hollows
+        snowAlbedo = mix(snowAlbedo * vec3(0.86, 0.91, 1.02), snowAlbedo * vec3(1.02, 1.01, 0.98), snowDriftHeight);
+        snowAlbedo = mix(snowAlbedo, snowAlbedo * vec3(0.82, 0.88, 1.06), gullyMask * 0.65);
+        snowAlbedo = mix(snowAlbedo, snowAlbedo * vec3(1.04, 1.01, 0.95), crestMask * 0.55);
 
         diffuseColor.rgb = mix(snowAlbedo, rockAlbedo, rockMask);`,
       )
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
-        // Close-up tactile PBR normal relief + visible sculpted snowpack layer bevels
-        vec3 snowLayerRelief = vec3(snowLayerSlope * 0.34, 0.0, snowLayerSlope * 0.28);
-        vec3 snowBumpW = vec3(snowNormTex.x, 0.0, snowNormTex.y) * 0.76 + snowLayerRelief;
-        vec3 rockBumpW = vec3(rockNormTex.x, rockNormTex.y * 0.65, rockNormTex.x * 0.55) * 0.98;
+        // Strong tactile PBR normal relief on wind-sculpted powder drifts & craggy granite
+        vec3 snowBumpW = vec3(snowSlopeXZ.x, 0.0, snowSlopeXZ.y) * 1.08;
+        vec3 rockBumpW = vec3(rockNormTex.x, rockNormTex.y * 0.65, rockNormTex.x * 0.55) * 1.02;
         vec3 bumpW = mix(snowBumpW, rockBumpW, rockMask);
-        normal = normalize(normal + (viewMatrix * vec4(bumpW, 0.0)).xyz * 0.48);`,
+        normal = normalize(normal + (viewMatrix * vec4(bumpW, 0.0)).xyz * 0.68);`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        float snowRough = clamp(mix(snowRoughSample, snowRoughSample * 0.78, snowLayerFactor), 0.20, 0.64);
+        float snowRough = clamp(snowRoughSample, 0.24, 0.82);
         float rockRough = clamp(rockRoughSample, 0.72, 0.97);
         roughnessFactor = mix(snowRough, rockRough, rockMask);`,
       )
       .replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
-        // Crisp directional light-vs-shadow contrast across snowpack layers & gullies
-        vec3 perturbedWorldN = normalize(geoNormal + snowBumpW * (1.0 - rockMask) * 0.65);
-        float layerSunHit = smoothstep(-0.08, 0.62, dot(perturbedWorldN, uSunDir));
-        float layerSunBoost = mix(0.70, 1.06, layerSunHit * (0.38 + 0.62 * snowLayerFactor));
+        // Photorealistic snow lighting: warm golden sunlit drift crests vs cool alpine-blue micro-shadows
+        vec3 perturbedWorldN = normalize(geoNormal + snowBumpW * (1.0 - rockMask) * 0.82);
+        float microSunDot = dot(perturbedWorldN, uSunDir);
+        float driftSunHit = smoothstep(-0.10, 0.58, microSunDot);
+        float driftContrast = mix(0.66, 1.08, driftSunHit);
 
-        vec3 gullyTint = mix(vec3(0.56, 0.72, 1.18), vec3(0.48, 0.60, 1.22), gullyMask);
+        vec3 gullyTint = mix(vec3(0.54, 0.70, 1.18), vec3(0.46, 0.58, 1.22), gullyMask);
         vec3 snowShadowTint = mix(gullyTint, vec3(0.74, 0.82, 1.05), rockMask);
-        vec3 crestWarm = mix(vec3(1.04, 0.96, 0.85), vec3(1.12, 1.01, 0.82), crestMask);
-        vec3 snowSunTint = mix(crestWarm * layerSunBoost, vec3(1.02, 0.96, 0.89), rockMask);
+        vec3 crestWarm = mix(vec3(1.04, 0.96, 0.85), vec3(1.12, 1.00, 0.82), crestMask);
+        vec3 snowSunTint = mix(crestWarm * driftContrast, vec3(1.02, 0.96, 0.89), rockMask);
 
         reflectedLight.indirectDiffuse *= snowShadowTint;
         reflectedLight.directDiffuse *= snowSunTint;
 
-        // Delicate pinpoint ice-crystal micro-sparkles reacting to sun & view angle
+        // Subtle crystalline snow subsurface forward-scattering glow when looking toward the low sun
         vec3 worldViewDir = normalize(cameraPosition - vWorldPos);
         float camDist = length(cameraPosition - vWorldPos);
-        float sparkleFade = 1.0 - smoothstep(6.0, 82.0, camDist);
-        float sunFacing = smoothstep(0.06, 0.36, dot(perturbedWorldN, uSunDir));
         float snowPresence = 1.0 - rockMask;
+        float sssForward = pow(max(dot(-worldViewDir, uSunDir), 0.0), 4.0) * smoothstep(0.0, 0.55, microSunDot);
+        reflectedLight.directDiffuse += vec3(0.16, 0.13, 0.09) * sssForward * snowPresence * (0.4 + 0.6 * snowDriftHeight);
+
+        // Delicate pinpoint ice-crystal micro-sparkles reacting to sun & view angle
+        float sparkleFade = 1.0 - smoothstep(6.0, 82.0, camDist);
+        float sunFacing = smoothstep(0.06, 0.36, microSunDot);
 
         if (sparkleFade > 0.001 && snowPresence > 0.05 && sunFacing > 0.01) {
           vec3 halfVec = normalize(uSunDir + worldViewDir);
 
-          // Ultra-fine circular pinpoint snow crystal facets (never blocky grid squares)
-          vec2 uvFine = vWorldPos.xz * 44.0;
+          vec2 uvFine = vWorldPos.xz * 48.0;
           vec2 cellFine = floor(uvFine);
           vec2 rndF = hash22(cellFine);
-          float dotFine = smoothstep(0.38, 0.04, length(fract(uvFine) - (0.25 + rndF * 0.5)));
+          float dotFine = smoothstep(0.36, 0.04, length(fract(uvFine) - (0.25 + rndF * 0.5)));
           vec3 flakeF = normalize(geoNormal + vec3((rndF.x - 0.5) * 1.4, 0.16, (rndF.y - 0.5) * 1.4));
-          float glintFine = pow(max(dot(flakeF, halfVec), 0.0), 210.0) * dotFine * (1.0 - smoothstep(3.0, 26.0, camDist));
+          float glintFine = pow(max(dot(flakeF, halfVec), 0.0), 220.0) * dotFine * (1.0 - smoothstep(3.0, 26.0, camDist));
 
-          vec2 uvMed = vWorldPos.xz * 21.0 + vec2(41.7, 83.2);
+          vec2 uvMed = vWorldPos.xz * 24.0 + vec2(41.7, 83.2);
           vec2 cellMed = floor(uvMed);
           vec2 rndM = hash22(cellMed);
-          float dotMed = smoothstep(0.34, 0.04, length(fract(uvMed) - (0.25 + rndM * 0.5)));
+          float dotMed = smoothstep(0.32, 0.04, length(fract(uvMed) - (0.25 + rndM * 0.5)));
           vec3 flakeM = normalize(geoNormal + vec3((rndM.x - 0.5) * 1.25, 0.22, (rndM.y - 0.5) * 1.25));
-          float glintMed = pow(max(dot(flakeM, halfVec), 0.0), 175.0) * dotMed;
+          float glintMed = pow(max(dot(flakeM, halfVec), 0.0), 185.0) * dotMed;
 
-          float sparkle = (glintFine * 2.2 + glintMed * 1.4) * sparkleFade * sunFacing * snowPresence;
-          reflectedLight.directSpecular += vec3(1.14, 1.04, 0.88) * sparkle * 1.35;
+          float sparkle = (glintFine * 2.1 + glintMed * 1.2) * sparkleFade * sunFacing * snowPresence;
+          reflectedLight.directSpecular += vec3(1.14, 1.04, 0.88) * sparkle * 1.25;
         }`,
       )
       .replace(

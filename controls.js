@@ -21,7 +21,7 @@ function isInteractiveUiTarget(target) {
     target instanceof Element &&
     Boolean(
       target.closest(
-        'button, a, input, label, .control-dock, .intro-overlay, .settings-drawer, .modal-backdrop',
+        'button, a, input, label, .control-dock, .intro-overlay, .settings-drawer, .modal-backdrop, .crash-overlay',
       ),
     )
   );

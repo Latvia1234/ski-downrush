@@ -79,7 +79,7 @@ body {
 }
 
 /* ==========================================================================
-   Intro Screen (Launch Menu over live 3D summit view)
+   Menu Screen (Alpine Skiing Artwork Backdrop & App Emblem)
    ========================================================================== */
 .intro-overlay {
   position: fixed;
@@ -87,12 +87,10 @@ body {
   display: grid;
   place-items: center;
   padding: 1.25rem;
-  background: linear-gradient(
-    to bottom,
-    rgba(7, 15, 28, 0.42) 0%,
-    rgba(7, 15, 28, 0.18) 55%,
-    rgba(7, 15, 28, 0.46) 100%
-  );
+  background:
+    radial-gradient(circle at 50% 42%, rgba(8, 18, 32, 0.24) 0%, rgba(6, 14, 26, 0.72) 100%),
+    linear-gradient(to bottom, rgba(7, 16, 28, 0.32) 0%, rgba(7, 16, 28, 0.56) 100%),
+    url("./assets/menu-bg.jpg") center / cover no-repeat;
   z-index: 25;
 }
 
@@ -101,13 +99,25 @@ body {
 }
 
 .intro-card {
-  width: min(25rem, 100%);
-  padding: 1.65rem 1.55rem 1.5rem;
-  background: rgba(9, 20, 34, 0.78);
+  width: min(25.5rem, 100%);
+  padding: 1.6rem 1.55rem 1.5rem;
+  background: rgba(8, 18, 32, 0.74);
+  border-color: rgba(226, 240, 255, 0.32);
+  box-shadow: 0 22px 54px rgba(3, 9, 18, 0.58);
   text-align: center;
   display: flex;
   flex-direction: column;
-  gap: 0.85rem;
+  align-items: center;
+  gap: 0.78rem;
+}
+
+.menu-app-icon {
+  width: 4.5rem;
+  height: 4.5rem;
+  border-radius: 1.05rem;
+  object-fit: cover;
+  border: 2px solid rgba(255, 255, 255, 0.34);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
 }
 
 .intro-kicker-row {
@@ -130,7 +140,7 @@ body {
   font-weight: 900;
   letter-spacing: 0.11em;
   line-height: 1.05;
-  text-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+  text-shadow: 0 4px 18px rgba(0, 0, 0, 0.42);
 }
 
 .intro-tagline {
@@ -140,7 +150,8 @@ body {
 }
 
 .intro-actions {
-  margin-top: 0.4rem;
+  margin-top: 0.35rem;
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: 0.6rem;
@@ -151,7 +162,7 @@ body {
   padding: 0.7rem 1.2rem;
   border-radius: 0.72rem;
   border: 1px solid var(--hud-border);
-  background: rgba(16, 33, 55, 0.76);
+  background: rgba(16, 33, 55, 0.78);
   color: var(--text-main);
   font: inherit;
   font-size: 0.96rem;
@@ -177,11 +188,117 @@ body {
   color: #06182a;
   font-size: 1.04rem;
   font-weight: 800;
-  box-shadow: 0 8px 24px rgba(138, 208, 255, 0.28);
+  box-shadow: 0 8px 24px rgba(138, 208, 255, 0.32);
 }
 
 .intro-btn--primary:hover {
   background: #a8ddff;
+  border-color: transparent;
+}
+
+/* ==========================================================================
+   Obstacle Impact Semi-Red Crash Screen
+   ========================================================================== */
+.crash-overlay {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 1.25rem;
+  background: radial-gradient(
+    circle at 50% 45%,
+    rgba(176, 22, 34, 0.46) 0%,
+    rgba(118, 10, 20, 0.70) 100%
+  );
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  z-index: 36;
+}
+
+.crash-overlay[hidden] {
+  display: none;
+}
+
+.crash-card {
+  width: min(24rem, 100%);
+  padding: 1.65rem 1.5rem 1.45rem;
+  background: rgba(34, 10, 14, 0.84);
+  border: 1px solid rgba(255, 134, 134, 0.42);
+  box-shadow: 0 22px 54px rgba(40, 4, 8, 0.62);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.crash-badge {
+  display: inline-block;
+  padding: 0.24rem 0.65rem;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: #ffd5d5;
+  background: rgba(220, 45, 52, 0.36);
+  border: 1px solid rgba(255, 132, 132, 0.42);
+}
+
+.crash-title {
+  font-size: clamp(1.32rem, 4.2vw, 1.58rem);
+  font-weight: 850;
+  color: #fff3f3;
+  line-height: 1.2;
+}
+
+.crash-subtitle {
+  font-size: 0.94rem;
+  color: #ffcccc;
+  font-weight: 500;
+}
+
+.crash-actions {
+  margin-top: 0.55rem;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.crash-btn {
+  min-height: 2.85rem;
+  padding: 0.65rem 1.15rem;
+  border-radius: 0.7rem;
+  border: 1px solid rgba(255, 175, 175, 0.34);
+  background: rgba(66, 18, 24, 0.82);
+  color: #fff5f5;
+  font: inherit;
+  font-size: 0.95rem;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 140ms ease, transform 100ms ease, border-color 140ms ease;
+}
+
+.crash-btn:hover {
+  background: rgba(94, 26, 34, 0.92);
+  border-color: rgba(255, 200, 200, 0.55);
+}
+
+.crash-btn:active {
+  transform: scale(0.98);
+}
+
+.crash-btn--primary {
+  background: #ff5858;
+  border-color: transparent;
+  color: #1c0507;
+  font-weight: 800;
+  box-shadow: 0 8px 22px rgba(255, 88, 88, 0.34);
+}
+
+.crash-btn--primary:hover {
+  background: #ff7474;
   border-color: transparent;
 }
 
